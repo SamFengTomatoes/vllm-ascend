@@ -220,11 +220,27 @@ public:
             BlockMmadWH blockMmadWH(resource);
             BlockMmadKV blockMmadKV(resource);
 
-            auto wLayout = tla::MakeLayout<ElementW, LayoutW>(shapeBatch * kNumHead * cubeBlockScheduler.totalTokens, kHeadDim);
+            // THD: w is [B, S, vNumHead, kHeadDim] (D dim is K, not V — see wy_fast.py:119,
+            // kernel cols=kHeadDim, aclnn:88, math w[T,K]@h[K,V]).
+            // RowMajor rows = B*vNumHead*S, cols = kHeadDim; row stride = vNumHead*kHeadDim.
+            // stride order: (rowStride, Int<1>{}) — RowMajor has stride<1>==1.
+            auto wLayout = tla::MakeLayout(
+                tla::MakeShape(shapeBatch * vNumHead * cubeBlockScheduler.totalTokens, kHeadDim),
+                tla::MakeStride((int64_t)(vNumHead * kHeadDim), tla::Int<1>{}));
             auto hLayout = tla::MakeLayout<ElementH, LayoutH>(shapeBatch * vNumHead * cubeBlockScheduler.totalChunks * kHeadDim, vHeadDim);
             auto vLayout = tla::MakeLayout<ElementVWork, LayoutV>(coreNum * chunkSize * PING_PONG_STAGES, cubeBlockScheduler.vBlockSize);
 
-            auto kLayout = tla::MakeLayout<ElementK, LayoutK>(kHeadDim, shapeBatch * kNumHead * cubeBlockScheduler.totalTokens);
+            // THD: k is [B, S, kNumHead, kHeadDim]. ColumnMajor rows = kHeadDim, cols = B*kNumHead*S;
+            // col stride = kNumHead*kHeadDim. stride order: (Int<1>{}, colStride) — ColumnMajor has stride<0>==1.
+            auto kLayout = tla::MakeLayout(
+                tla::MakeShape(kHeadDim, shapeBatch * kNumHead * cubeBlockScheduler.totalTokens),
+                tla::MakeStride(tla::Int<1>{}, (int64_t)(kNumHead * kHeadDim)));
+            // kGated path reads kDecayWorkspace (per-core [chunkSize, kHeadDim]) instead of GM k.
+            // Workspace is plain ColumnMajor [kHeadDim, chunkSize] with col stride = kHeadDim (K is innermost, contiguous).
+            // THD changed GM k's col stride to kNumHead*kHeadDim, but workspace layout is unchanged, so it needs its own layout.
+            auto kWorkLayout = tla::MakeLayout(
+                tla::MakeShape(kHeadDim, chunkSize),
+                tla::MakeStride(tla::Int<1>{}, (int64_t)kHeadDim));
             auto vworkLayout = tla::MakeLayout<ElementV, LayoutV>(coreNum * chunkSize * PING_PONG_STAGES, cubeBlockScheduler.vBlockSize);
             auto hworkLayout = tla::MakeLayout<ElementHWork, LayoutH>(coreNum * kHeadDim * PING_PONG_STAGES, cubeBlockScheduler.vBlockSize);
             AscendC::SyncAll<false>();
@@ -274,7 +290,7 @@ public:
                             int64_t cube2OffsetVwork = cube2Offsets.vWorkOffset;
                             int64_t cube2OffsetH = cube2Offsets.hWorkOffset;
                             auto tensorK = kGated
-                                ? tla::MakeTensor(gmKDecayWorkspace[cube2OffsetKwork], kLayout, Catlass::Arch::PositionGM{})
+                                ? tla::MakeTensor(gmKDecayWorkspace[cube2OffsetKwork], kWorkLayout, Catlass::Arch::PositionGM{})
                                 : tla::MakeTensor(gmK[cube2OffsetKwork], kLayout, Catlass::Arch::PositionGM{});
                             auto tensorVwork = tla::MakeTensor(gmVUpdateWorkspace[cube2OffsetVwork], vworkLayout, Catlass::Arch::PositionGM{});
                             auto tensorHwork = tla::MakeTensor(gmHWorkspace[cube2OffsetH], hworkLayout, Catlass::Arch::PositionGM{});
@@ -323,7 +339,9 @@ public:
                     uint32_t chunkOffset = isVariedLen ? gmNumChunks.GetValue(batchIdx) : 0;
                     uint32_t initialStateBaseOffset = initialStateBlockOffset * stateBlockSize;
                     uint32_t shapeBatchIdx = isVariedLen ? 0 : batchIdx;
-                    uint32_t hBaseOffset = (shapeBatchIdx * vNumHead * totalChunks + vHeadIdx * totalChunks + chunkOffset) * stateBlockSize;
+                    // THD h layout [B, chunk, H, K, V]: chunk slow, H inside.
+                    // hBaseOffset = (b*numChunks + chunk) * (H*K*V) + vHeadIdx * (K*V)
+                    uint32_t hBaseOffset = (shapeBatchIdx * totalChunks + chunkOffset) * vNumHead * stateBlockSize + vHeadIdx * stateBlockSize;
                     if (vHeadDim <= 128) {
                         AscendC::LocalTensor<ElementInitialState> stateUbTensor = pingpongFlag ? stateUbTensorPing : stateUbTensorPong;
                         AscendC::LocalTensor<ElementH> hUbTensor = pingpongFlag ? hUbTensorPing : hUbTensorPong;
@@ -413,9 +431,11 @@ public:
                     uint32_t vHeadIdx = taskIdx % vNumHead;
                     uint32_t chunkOffset = isVariedLen ? static_cast<uint32_t>(chunkOffsets[batchIdx]) : 0;
                     uint32_t shapeBatchIdx = isVariedLen ? 0 : batchIdx;
+                    // THD h layout [B, chunk, H, K, V]: chunk slow, H inside.
+                    // hBaseOffset = (b*numChunks + chunk) * (H*K*V) + vHeadIdx * (K*V)
                     uint32_t hBaseOffset =
-                        (shapeBatchIdx * vNumHead * totalChunks + vHeadIdx * totalChunks + chunkOffset) *
-                        kHeadDim * vHeadDim;
+                        (shapeBatchIdx * totalChunks + chunkOffset) * vNumHead * kHeadDim * vHeadDim +
+                        vHeadIdx * kHeadDim * vHeadDim;
                     for (uint32_t rowOffset = 0; rowOffset < kHeadDim; rowOffset += stateRowTile) {
                         uint32_t rowsThisTile = Min(stateRowTile, kHeadDim - rowOffset);
                         uint32_t stateTileElems = rowsThisTile * vHeadDim;
@@ -485,7 +505,7 @@ public:
                             gmV[vec1Offsets.uvOffset], gmVUpdateWorkspace[vec1Offsets.vWorkOffset],
                             gmG[vec1Offsets.gOffset], gmU[vec1Offsets.uvOffset], gmVWorkspace[vec1Offsets.vWorkOffset],
                             gmGk[vec1Offsets.gkOffset], gmK[vec1Offsets.wkOffset], gmKDecayWorkspace[vec1Offsets.kDecayWorkOffset],
-                            vec1Offsets.blockTokens, kHeadDim, vec1Offsets.vBlockDim, vHeadDim,
+                            vec1Offsets.blockTokens, kHeadDim, vec1Offsets.vBlockDim, vHeadDim, vNumHead,
                             vecBlockScheduler.cube1Done[streamId], vecBlockScheduler.vec1Done[streamId],
                             vec1Offsets.isInitialState, vec1Offsets.isFinalState, storeFinalState,
                             waitWsFromMte3, (streamId == 0)

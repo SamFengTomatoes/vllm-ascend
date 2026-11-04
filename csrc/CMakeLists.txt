@@ -12,6 +12,9 @@ cmake_minimum_required(VERSION 3.16)
 
 project(cann_ops-transformer)
 
+# Export compile_commands.json for clangd/IDE (根目录的 .clangd 通过 CompilationDatabase 指向 csrc/build)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 option(BUILD_OPEN_PROJECT         "Build open ascend ops project."  ON)
 option(BUILD_OPS_RTY_KERNEL       "Build return yellow kernel."     OFF)
 option(ENABLE_CCACHE              "Enable ccache capability"        ON)

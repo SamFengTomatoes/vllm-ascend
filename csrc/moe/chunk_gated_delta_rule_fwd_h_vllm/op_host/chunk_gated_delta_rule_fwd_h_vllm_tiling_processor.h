@@ -39,11 +39,11 @@ static constexpr int64_t GDN_FWD_H_PING_PONG_STAGES = 2;
 
 // Plain, framework-agnostic inputs needed to compute the tiling.
 struct ChunkGatedDeltaRuleFwdHVllmTilingContext {
-    // shapes
-    int64_t seqlen;        // k.dim(2)
-    int64_t kNumHead;      // k.dim(1)
+    // shapes (THD layout [B, T, H, D]: dim(0)=B, dim(1)=T, dim(2)=H, dim(3)=D)
+    int64_t seqlen;        // k.dim(1) [THD: T at dim 1]
+    int64_t kNumHead;      // k.dim(2) [THD: H at dim 2]
     int64_t kHeadDim;      // k.dim(3)
-    int64_t vNumHead;      // u.dim(1)
+    int64_t vNumHead;      // u.dim(2) [THD: H at dim 2]
     int64_t vHeadDim;      // u.dim(3)
     int64_t shapeBatchDim; // k.dim(0)
     // variable length

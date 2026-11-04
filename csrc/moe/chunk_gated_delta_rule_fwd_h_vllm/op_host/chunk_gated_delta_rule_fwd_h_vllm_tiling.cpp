@@ -44,8 +44,10 @@ static constexpr size_t ATTR_STORE_FINAL_STATE_IDX = 0;
 static constexpr size_t ATTR_CHUNK_SIZE_IDX = 1;
 
 static constexpr size_t DIM_BATCH = 0;
-static constexpr size_t DIM_HEAD_NUM = 1;
-static constexpr size_t DIM_SEQLEN = 2;
+// THD layout [B, T, H, D]: dim(1)=T (seqlen), dim(2)=H (head num).
+// Swapped from BNSD [B, H, T, D] where dim(1)=H, dim(2)=T.
+static constexpr size_t DIM_SEQLEN = 1;
+static constexpr size_t DIM_HEAD_NUM = 2;
 static constexpr size_t DIM_HEAD_DIM = 3;
 
 static constexpr uint32_t TILING_KEY_DEFAULT = 0;

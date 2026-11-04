@@ -82,19 +82,26 @@ static aclnnStatus CheckShape(ChunkGatedDeltaRuleFwdHVllmParams params)
     auto wShape = params.w->GetViewShape();
     auto uShape = params.u->GetViewShape();
     CHECK_COND(kShape.GetDimNum() == 4 && wShape.GetDimNum() == 4 && uShape.GetDimNum() == 4,
-               ACLNN_ERR_PARAM_INVALID, "k, w and u must be rank-4 BNSD tensors.");
+               ACLNN_ERR_PARAM_INVALID, "k, w and u must be rank-4 THD tensors [B, T, H, D].");
+    // THD layout: dim(0)=B, dim(1)=T, dim(2)=H, dim(3)=D.
+    // k/w/u must match in B (dim0) and T (dim1). w and u must match in H (dim2). k and w must match in K (dim3).
     CHECK_COND(kShape.GetDim(0) == wShape.GetDim(0) && kShape.GetDim(0) == uShape.GetDim(0) &&
-                   wShape.GetDim(1) == uShape.GetDim(1) && kShape.GetDim(2) == wShape.GetDim(2) &&
-                   kShape.GetDim(2) == uShape.GetDim(2) && kShape.GetDim(3) == wShape.GetDim(3),
+                   kShape.GetDim(1) == wShape.GetDim(1) && kShape.GetDim(1) == uShape.GetDim(1) &&
+                   wShape.GetDim(2) == uShape.GetDim(2) && kShape.GetDim(3) == wShape.GetDim(3),
                ACLNN_ERR_PARAM_INVALID,
-               "k, w and u must match in B/T, w and u must match in HV, and k and w must match in K.");
-    CHECK_COND(uShape.GetDim(1) >= kShape.GetDim(1) && uShape.GetDim(1) % kShape.GetDim(1) == 0,
-               ACLNN_ERR_PARAM_INVALID, "u HV must be greater than or equal to k H and divisible by H.");
+               "k, w and u must match in B/T, w and u must match in H, and k and w must match in K.");
+    // u H (dim2) must be >= k H (dim2) and divisible by k H.
+    CHECK_COND(uShape.GetDim(2) >= kShape.GetDim(2) && uShape.GetDim(2) % kShape.GetDim(2) == 0,
+               ACLNN_ERR_PARAM_INVALID, "u H must be greater than or equal to k H and divisible by H.");
     if (params.gOptional != nullptr) {
         auto gShape = params.gOptional->GetViewShape();
+        // g stays BNSD [B, HV, T]. Cross-layout alignment with u's THD [B, T, HV, V]:
+        // g.dim(0)=B == u.dim(0)=B
+        // g.dim(1)=HV == u.dim(2)=H (THD: H is at dim 2)
+        // g.dim(2)=T  == u.dim(1)=T (THD: T is at dim 1)
         CHECK_COND(gShape.GetDimNum() == 3 && gShape.GetDim(0) == uShape.GetDim(0) &&
-                       gShape.GetDim(1) == uShape.GetDim(1) && gShape.GetDim(2) == uShape.GetDim(2),
-                   ACLNN_ERR_PARAM_INVALID, "g must have shape [B, HV, T].");
+                       gShape.GetDim(1) == uShape.GetDim(2) && gShape.GetDim(2) == uShape.GetDim(1),
+                   ACLNN_ERR_PARAM_INVALID, "g must have shape [B, HV, T] (BNSD), matching u's THD [B, T, HV, V].");
     }
     return ACLNN_SUCCESS;
 }
@@ -205,14 +212,19 @@ static aclnnStatus CheckGkParams(const ChunkGatedDeltaRuleFwdHVllmParams &params
 {
     if (params.gkOptional != nullptr) {
         auto gkShape = params.gkOptional->GetViewShape();
+        // gk stays BNSD [B, HV, T, K]. Cross-layout alignment with k/u's THD [B, T, H, D]:
+        // gk.dim(0)=B  == k.dim(0)=B     (B, unchanged)
+        // gk.dim(1)=HV == u.dim(2)=H     (THD: H is at dim 2)
+        // gk.dim(2)=T  == k.dim(1)=T     (THD: T is at dim 1)
+        // gk.dim(3)=K  == k.dim(3)=K     (K, unchanged)
         CHECK_COND(gkShape.GetDimNum() == 4, ACLNN_ERR_PARAM_INVALID,
                    "gk must have rank 4 when provided, got rank %ld.", gkShape.GetDimNum());
         CHECK_COND(gkShape.GetDim(3) == params.k->GetViewShape().GetDim(3), ACLNN_ERR_PARAM_INVALID,
                    "gk.shape[3] (K) must match k.shape[3] (K).");
-        CHECK_COND(gkShape.GetDim(2) == params.k->GetViewShape().GetDim(2), ACLNN_ERR_PARAM_INVALID,
-                   "gk.shape[2] (T) must match k.shape[2] (T).");
-        CHECK_COND(gkShape.GetDim(1) == params.u->GetViewShape().GetDim(1), ACLNN_ERR_PARAM_INVALID,
-                   "gk.shape[1] (HV) must match u.shape[1] (HV).");
+        CHECK_COND(gkShape.GetDim(2) == params.k->GetViewShape().GetDim(1), ACLNN_ERR_PARAM_INVALID,
+                   "gk.shape[2] (T) must match k.shape[1] (T) [THD].");
+        CHECK_COND(gkShape.GetDim(1) == params.u->GetViewShape().GetDim(2), ACLNN_ERR_PARAM_INVALID,
+                   "gk.shape[1] (HV) must match u.shape[2] (H) [THD].");
         CHECK_COND(gkShape.GetDim(0) == params.k->GetViewShape().GetDim(0), ACLNN_ERR_PARAM_INVALID,
                    "gk.shape[0] (B) must match k.shape[0] (B).");
         if (params.gOptional != nullptr) {

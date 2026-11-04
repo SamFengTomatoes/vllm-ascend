@@ -239,15 +239,25 @@ struct BlockSchedulerGdnFwdH {
         uint32_t vBlockDim = vBlockSize;
         offset.initialStateOffset = (stream.batchIdx * vNumHead + stream.vHeadIdx) * kHeadDim * vHeadDim + vBlockOffset;
         offset.finalStateOffset = (stream.batchIdx * vNumHead + stream.vHeadIdx) * kHeadDim * vHeadDim + vBlockOffset;
-        offset.hSrcOffset = (stream.shapeBatchIdx * vNumHead * totalChunks + stream.vHeadIdx * totalChunks + stream.chunkOffset + stream.chunkIdx) * kHeadDim * vHeadDim + vBlockOffset;
-        offset.hDstOffset = offset.hSrcOffset + kHeadDim * vHeadDim;
+        // THD layout [B, chunk, H, K, V]: chunk is the slow-varying dim, H is inside.
+        // hSrcOffset = (b*totalChunks + chunk) * (H*K*V) + vHeadIdx * (K*V) + vBlockOffset
+        offset.hSrcOffset = (stream.shapeBatchIdx * totalChunks + stream.chunkOffset + stream.chunkIdx) * vNumHead * kHeadDim * vHeadDim + stream.vHeadIdx * kHeadDim * vHeadDim + vBlockOffset;
+        // hDstOffset points to the next chunk's slot for the SAME head: advance by H*K*V
+        // (skip all heads' K*V blocks of one chunk), not just K*V.
+        offset.hDstOffset = offset.hSrcOffset + vNumHead * kHeadDim * vHeadDim;
         if (storeFinalState && offset.isFinalState) {
             offset.hDstOffset = offset.hSrcOffset;
         }
-        offset.uvOffset = (stream.shapeBatchIdx * vNumHead * totalTokens + stream.vHeadIdx * totalTokens + stream.tokenOffset + stream.chunkIdx * chunkSize) * vHeadDim + vBlockOffset;
-        offset.wkOffset = (stream.shapeBatchIdx * kNumHead * totalTokens + stream.kHeadIdx * totalTokens + stream.tokenOffset + stream.chunkIdx * chunkSize) * kHeadDim;
-        offset.wOffset = (stream.shapeBatchIdx * vNumHead * totalTokens + stream.vHeadIdx * totalTokens + stream.tokenOffset + stream.chunkIdx * chunkSize) * kHeadDim;
+        // THD layout [B, S, H, V]: token is slow-varying, H is inside.
+        // uvOffset = (b*totalTokens + tok) * (H*V) + vHeadIdx * V + vBlockOffset
+        offset.uvOffset = (stream.shapeBatchIdx * totalTokens + stream.tokenOffset + stream.chunkIdx * chunkSize) * vNumHead * vHeadDim + stream.vHeadIdx * vHeadDim + vBlockOffset;
+        // THD layout [B, S, H, K] for w accessed via kHeadIdx.
+        offset.wkOffset = (stream.shapeBatchIdx * totalTokens + stream.tokenOffset + stream.chunkIdx * chunkSize) * kNumHead * kHeadDim + stream.kHeadIdx * kHeadDim;
+        // THD layout [B, S, H, K] for w accessed via vHeadIdx.
+        offset.wOffset = (stream.shapeBatchIdx * totalTokens + stream.tokenOffset + stream.chunkIdx * chunkSize) * vNumHead * kHeadDim + stream.vHeadIdx * kHeadDim;
+        // g stays BNSD [B, HV, T]: head is slow-varying, token is inside. UNCHANGED.
         offset.gOffset = stream.shapeBatchIdx * vNumHead * totalTokens + stream.vHeadIdx * totalTokens + stream.tokenOffset + stream.chunkIdx * chunkSize;
+        // gkOffset: gkInput is not consumed in the V1 epilogue body (verified), keep BNSD form to be safe.
         offset.gkOffset = (stream.shapeBatchIdx * vNumHead * totalTokens + stream.vHeadIdx * totalTokens + stream.tokenOffset + stream.chunkIdx * chunkSize) * kHeadDim;
         offset.hWorkOffset = (cubeCoreIdx * PING_PONG_STAGES + streamId) * kHeadDim * vBlockSize;
         offset.vWorkOffset = (cubeCoreIdx * PING_PONG_STAGES + streamId) * chunkSize * vBlockSize;

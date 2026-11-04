@@ -200,6 +200,7 @@ public:
         uint32_t kHeadDim,
         uint32_t vBlockDim,
         uint32_t vHeadDim,
+        uint32_t vNumHead,
         Arch::CrossCoreFlag cube1Done,
         Arch::CrossCoreFlag vec1Done,
         bool isInitialState,
@@ -213,7 +214,8 @@ public:
         uint32_t mActual = chunkSize;
         uint32_t nvActual = vBlockDim;
         uint32_t nkActual = kHeadDim;
-        uint32_t inputStride = vHeadDim;
+        // THD layout [B, S, H, V]: v_new output has token stride = H*V (not V as in BNSD).
+        uint32_t inputStride = vNumHead * vHeadDim;
 
         uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
         uint32_t subBlockNum = AscendC::GetSubBlockNum();
