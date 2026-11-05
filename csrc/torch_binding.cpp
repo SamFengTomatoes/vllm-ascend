@@ -2085,6 +2085,55 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> chunk_gated_delta_rule_fwd_h_vllm
     }
 }
 
+// ascendc_chunk_kkt: K@K^T * beta * exp(g_diff) with strict lower-triangular mask.
+// AscendC Cube+Vector (MIX) implementation on 910B. See csrc/moe/ascendc_chunk_kkt/.
+// Layout contract (token-first, no permute — differs from Triton wrapper which permutes beta/g to [H,B,T]):
+//   k:        [B, T, Hg, K] fp16
+//   beta:     [B, T, H]    fp16
+//   g_cumsum: [B, T, H]    fp16
+//   A (out):  [B, T, H, BT=64] fp32, strict lower triangular
+at::Tensor ascendc_chunk_kkt(
+    const at::Tensor & k,
+    const at::Tensor & beta,
+    const at::Tensor & g_cumsum,
+    const c10::optional<at::Tensor> & cu_seqlens,
+    const c10::optional<at::Tensor> & chunk_indices,
+    c10::optional<int64_t> chunk_size)
+{
+    static constexpr int64_t BT_DEFAULT = 64;
+    int64_t chunk_size_ = chunk_size.has_value() ? chunk_size.value() : BT_DEFAULT;
+    TORCH_CHECK(chunk_size_ == BT_DEFAULT,
+                "ascendc_chunk_kkt only supports chunk_size=64, got ", chunk_size_);
+
+    // k: [B, T, Hg, K]
+    auto k_sizes = k.sizes();
+    int64_t B = k_sizes[0];
+    int64_t T = k_sizes[1];
+    int64_t Hg = k_sizes[2];
+    int64_t K_dim = k_sizes[3];
+    TORCH_CHECK(K_dim <= 128, "ascendc_chunk_kkt only supports K_dim<=128, got ", K_dim);
+
+    // beta/g_cumsum: [B, T, H]
+    int64_t H = beta.sizes()[2];
+    TORCH_CHECK(H % Hg == 0, "GQA: H=", H, " must be divisible by Hg=", Hg);
+
+    // Optional tensors: pass empty tensor if absent (aclnn side treats empty as "not provided").
+    const at::Tensor &cu_seqlens_ = c10::value_or_else(cu_seqlens, [] { return at::Tensor(); });
+    const at::Tensor &chunk_indices_ = c10::value_or_else(chunk_indices, [] { return at::Tensor(); });
+
+    // Output A: [B, T, H, BT] fp32, strict lower triangular.
+    at::Tensor A_out = at::empty({B, T, H, BT_DEFAULT}, k.options().dtype(at::kFloat));
+
+    EXEC_NPU_CMD(
+        aclnnAscendcChunkKkt,
+        k, beta, g_cumsum,
+        cu_seqlens_, chunk_indices_,
+        chunk_size_,
+        A_out);
+
+    return A_out;
+}
+
 at::Tensor chunk_fwd_o_vllm(
     const at::Tensor & q,
     const at::Tensor & k,
@@ -2784,6 +2833,13 @@ TORCH_LIBRARY_EXPAND(CONCAT(_C, _ascend), ops)
         "chunk_gated_delta_rule_fwd_h_vllm(Tensor k, Tensor w, Tensor u, Tensor? g=None, *, Tensor? gk=None, Tensor? initial_state=None, bool? output_final_state=False, int? chunk_size=None, bool? save_new_value=True, int[]? cu_seqlens=None, int[]? chunk_indices=None, bool? use_exp2=False, bool? transpose_state_layout=False) -> (Tensor h_out, Tensor v_new_out, Tensor final_state_out)"
     );
     ops.impl("chunk_gated_delta_rule_fwd_h_vllm", torch::kPrivateUse1, &vllm_ascend::chunk_gated_delta_rule_fwd_h_vllm);
+
+    // ascendc_chunk_kkt: AscendC Cube (K@K^T) + Vector (gate/beta/tril) fused op.
+    // Note: only 910B (arch22) is supported by the kernel; on 310P this will fail at aclnn dispatch.
+    ops.def(
+        "ascendc_chunk_kkt(Tensor k, Tensor beta, Tensor g_cumsum, *, Tensor? cu_seqlens=None, Tensor? chunk_indices=None, int? chunk_size=64) -> Tensor"
+    );
+    ops.impl("ascendc_chunk_kkt", torch::kPrivateUse1, &vllm_ascend::ascendc_chunk_kkt);
 
     ops.def(
         "chunk_fwd_o_vllm(Tensor q, Tensor k, Tensor v, Tensor h, float scale, *, Tensor? g=None, Tensor? g_gamma=None, int[]? cu_seqlens=None, int[]? chunk_indices=None, int? chunk_size=None, bool? transpose_state_layout=False) -> Tensor"
@@ -3522,6 +3578,13 @@ TORCH_LIBRARY_EXPAND(CONCAT(_C, _ascend), ops)
         "chunk_gated_delta_rule_fwd_h_vllm(Tensor k, Tensor w, Tensor u, Tensor? g=None, *, Tensor? gk=None, Tensor? initial_state=None, bool? output_final_state=False, int? chunk_size=None, bool? save_new_value=True, int[]? cu_seqlens=None, int[]? chunk_indices=None, bool? use_exp2=False, bool? transpose_state_layout=False) -> (Tensor h_out, Tensor v_new_out, Tensor final_state_out)"
     );
     ops.impl("chunk_gated_delta_rule_fwd_h_vllm", torch::kPrivateUse1, &vllm_ascend::chunk_gated_delta_rule_fwd_h_vllm);
+
+    // ascendc_chunk_kkt: AscendC Cube (K@K^T) + Vector (gate/beta/tril) fused op.
+    // Note: only 910B (arch22) is supported by the kernel; on 310P this will fail at aclnn dispatch.
+    ops.def(
+        "ascendc_chunk_kkt(Tensor k, Tensor beta, Tensor g_cumsum, *, Tensor? cu_seqlens=None, Tensor? chunk_indices=None, int? chunk_size=64) -> Tensor"
+    );
+    ops.impl("ascendc_chunk_kkt", torch::kPrivateUse1, &vllm_ascend::ascendc_chunk_kkt);
 
     ops.def(
         "chunk_fwd_o_vllm(Tensor q, Tensor k, Tensor v, Tensor h, float scale, *, Tensor? g=None, Tensor? g_gamma=None, int[]? cu_seqlens=None, int[]? chunk_indices=None, int? chunk_size=None, bool? transpose_state_layout=False) -> Tensor"

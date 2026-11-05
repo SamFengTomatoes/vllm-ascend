@@ -1542,6 +1542,31 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> chunk_gated_delta_rule_fwd_h_vllm
     }
 }
 
+// Meta for ascendc_chunk_kkt: infers A = [B, T, H, BT=64] fp32 from k [B,T,Hg,K].
+at::Tensor ascendc_chunk_kkt_meta(
+    const at::Tensor & k,
+    const at::Tensor & beta,
+    const at::Tensor & g_cumsum,
+    const c10::optional<at::Tensor> & cu_seqlens,
+    const c10::optional<at::Tensor> & chunk_indices,
+    c10::optional<int64_t> chunk_size)
+{
+    static constexpr int64_t BT_DEFAULT = 64;
+    int64_t chunk_size_ = chunk_size.has_value() ? chunk_size.value() : BT_DEFAULT;
+    TORCH_CHECK(chunk_size_ == BT_DEFAULT,
+                "ascendc_chunk_kkt only supports chunk_size=64, got ", chunk_size_);
+
+    auto B = k.sym_size(0);
+    auto T = k.sym_size(1);
+    auto H = beta.sym_size(2);  // beta [B,T,H]
+
+    // A: [B, T, H, BT] fp32 (kernel forces fp32 for K@K^T accumulation precision).
+    at::Tensor A_out = at::empty_symint(
+        c10::SymDimVector{B, T, H, c10::SymInt(BT_DEFAULT)},
+        k.options().dtype(at::kFloat));
+    return A_out;
+}
+
 at::Tensor chunk_fwd_o_vllm_meta(
     const at::Tensor & q,
     const at::Tensor & k,
@@ -1786,6 +1811,8 @@ TORCH_LIBRARY_IMPL_EXPAND(CONCAT(_C, _ascend), Meta, ops) {
     ops.impl("npu_recurrent_gated_delta_rule_310", &vllm_ascend::meta::npu_recurrent_gated_delta_rule_310_meta);
     // chunk_gated_delta_rule_fwd_h_vllm
     ops.impl("chunk_gated_delta_rule_fwd_h_vllm", &vllm_ascend::meta::chunk_gated_delta_rule_fwd_h_vllm_meta);
+    // ascendc_chunk_kkt
+    ops.impl("ascendc_chunk_kkt", &vllm_ascend::meta::ascendc_chunk_kkt_meta);
     // chunk_fwd_o_vllm
     ops.impl("chunk_fwd_o_vllm", &vllm_ascend::meta::chunk_fwd_o_vllm_meta);
     // kda_gate_cumsum_vllm
@@ -1889,6 +1916,8 @@ TORCH_LIBRARY_IMPL_EXPAND(CONCAT(_C, _ascend), Meta, ops) {
     ops.impl("npu_scatter_nd_update_sk", &vllm_ascend::meta::npu_scatter_nd_update_sk_meta);
     // chunk_gated_delta_rule_fwd_h_vllm
     ops.impl("chunk_gated_delta_rule_fwd_h_vllm", &vllm_ascend::meta::chunk_gated_delta_rule_fwd_h_vllm_meta);
+    // ascendc_chunk_kkt
+    ops.impl("ascendc_chunk_kkt", &vllm_ascend::meta::ascendc_chunk_kkt_meta);
     // chunk_fwd_o_vllm
     ops.impl("chunk_fwd_o_vllm", &vllm_ascend::meta::chunk_fwd_o_vllm_meta);
     // kda_gate_cumsum_vllm
