@@ -147,3 +147,28 @@ def test_mhc_backend_includes_post(monkeypatch):
     monkeypatch.setattr(torch.ops._C_ascend, "npu_hc_post", op, raising=False)
     got = cls.expand(SimpleNamespace(streams=4), streams, output, post, mix)
     torch.testing.assert_close(got, OpenPanguBlockMHC.expand(streams, output, post, mix))
+
+
+@torch.inference_mode()
+def test_cached_mla_weights():
+    from types import SimpleNamespace
+
+    from vllm_ascend.ops.openpangu_paged import _inference_weights
+
+    layer = torch.nn.Module()
+    layer.cfg = SimpleNamespace(qk_nope_head_dim=4, v_head_dim=2, kv_lora_rank=8)
+    layer.n = 3
+    layer.kv_b_proj = torch.nn.Linear(8, 18, bias=False).bfloat16()
+    layer.kv_a_layernorm = torch.nn.RMSNorm(8).bfloat16()
+    layer.param_sink_compressed_kv = torch.randn(4, 8).bfloat16()
+    layer.param_sink_k_pe = torch.randn(4, 2).bfloat16()
+    before = set(layer.state_dict())
+    weights = _inference_weights(layer)
+    wk, wv, sink, pe = weights
+    assert wk.is_contiguous() and wv.is_contiguous()
+    assert wv.dtype == sink.dtype == pe.dtype == torch.float32
+    assert torch.equal(torch.cat([wk, wv.bfloat16()], dim=1).view(18, 8), layer.kv_b_proj.weight)
+    assert torch.equal(sink, layer.kv_a_layernorm(layer.param_sink_compressed_kv).float())
+    assert torch.equal(pe, layer.param_sink_k_pe.float())
+    assert all(x is y for x, y in zip(weights, _inference_weights(layer)))
+    assert set(layer.state_dict()) == before

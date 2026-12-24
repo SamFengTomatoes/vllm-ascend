@@ -199,7 +199,7 @@ def test_load_model_retains_split_indexer_metadata_dependency():
                 },
             ],
         ),
-        patch("vllm_ascend.ascend_config.get_ascend_config", return_value=SimpleNamespace(draft_window_size=None)),
+        patch.object(llm_base_proposer, "get_ascend_config", return_value=SimpleNamespace(draft_window_size=None)),
     ):
         proposer.load_model(target_model)
 

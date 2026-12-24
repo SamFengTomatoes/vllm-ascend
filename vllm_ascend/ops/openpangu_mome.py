@@ -82,6 +82,10 @@ def register_openpangu_mome(*, fuse_mhc: bool = False):
                     from vllm_ascend.ops.triton.openpangu_mome import verify_window
 
                     return verify_window(x, op._packed_weight, pages, slots, positions)
+                if offsets is not None and x.dtype == torch.bfloat16:
+                    from vllm_ascend.ops.triton.openpangu_mome import prefill_window
+
+                    return prefill_window(x, op._packed_weight, pages, offsets, slots, positions, flags)
                 from vllm_ascend.ops.openpangu_paged import verify_conv
 
                 return verify_conv(x, op._packed_weight, pages, offsets, slots, positions)

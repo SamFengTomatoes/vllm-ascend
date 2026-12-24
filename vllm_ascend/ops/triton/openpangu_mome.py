@@ -73,3 +73,66 @@ def verify_window(x, weight, pages, slots, positions):
         x, weight, pages, slots, positions, out, channels, pages.stride(0), tile
     )
     return out
+
+
+@triton.jit
+def _stage_prefill(
+    X,
+    State,
+    Slots,
+    Starts,
+    Positions,
+    Initial,
+    CHANNELS: tl.constexpr,
+    PAGE: tl.constexpr,
+    TILE: tl.constexpr,
+):
+    # A program owns the same channel range in all six physical rows.
+    pid = tl.program_id(0)
+    request = pid // (CHANNELS // TILE)
+    channel = pid % (CHANNELS // TILE) * TILE + tl.arange(0, TILE)
+    slot = tl.load(Slots + request).to(tl.int32)
+    start = tl.load(Starts + request).to(tl.int32)
+    end = tl.load(Starts + request + 1).to(tl.int32)
+    first = tl.load(Positions + start, mask=end > start, other=0).to(tl.int32)
+    live = (slot > 0) & (end > start)
+    base = State + tl.maximum(slot, 0).to(tl.int64) * PAGE
+    # Read both committed predecessors before overwriting the ring. The
+    # variable-length AscendC convolution consumes a dense two-row history.
+    for i in tl.static_range(2):
+        row = (first + 4 + i) % 6
+        prev = tl.load(base + row * CHANNELS + channel, mask=live & (first + i >= 2), other=0)
+        tl.store(Initial + ((request + 1) * 2 + i) * CHANNELS + channel, prev)
+    # Map the six most recent absolute positions to disjoint ring rows.
+    # Negative positions clear stale history when a page changes owner.
+    for i in tl.static_range(6):
+        pos = first + end - start + i - 6
+        row = (pos + 6) % 6
+        write = live & ((pos >= first) | (pos < 0))
+        value = tl.load(X + tl.maximum(end + i - 6, 0) * CHANNELS + channel, mask=pos >= first, other=0)
+        tl.store(base + row * CHANNELS + channel, value, mask=write)
+
+
+def prefill_window(x, weight, pages, offsets, slots, positions, flags):
+    """Stage active history and commit the input suffix before AscendC convolution."""
+    from vllm_ascend.ops.openpangu_mome import openpangu_mome
+
+    channels = x.shape[-1]
+    batch = slots.numel()
+    tile = 128
+    if (
+        pages.shape[1:] != (6, channels)
+        or pages.stride()[1:] != (channels, 1)
+        or pages.dtype != x.dtype
+        or channels % tile
+        or offsets.numel() != batch + 1
+        or positions.numel() != x.shape[0]
+        or not all(t.is_contiguous() for t in (x, slots, positions, offsets))
+    ):
+        raise ValueError("Invalid OpenPangu prefill state layout")
+    state = x.new_zeros((batch + 1, 2, channels))
+    _stage_prefill[(batch * (channels // tile),)](
+        x, pages, slots, offsets, positions, state, channels, pages.stride(0), tile
+    )
+    local = torch.arange(1, batch + 1, dtype=slots.dtype, device=x.device)
+    return openpangu_mome(x, weight, state, offsets, local, flags)

@@ -144,6 +144,22 @@ def _store(plane, slots, rows):
     torch_npu.npu_scatter_nd_update_(plane.view(-1, plane.size(-1)), slots.reshape(-1, 1), rows.contiguous())
 
 
+def _inference_weights(layer):
+    # These tensors depend only on the checkpoint, not on the current pages.
+    # Warmup materializes them before graph capture. Keep the value projection
+    # and the normalized sink in the same FP32 precision as merge_sinks.
+    if not hasattr(layer, "_flash_wv"):
+        cfg = layer.cfg
+        d, v, k = cfg.qk_nope_head_dim, cfg.v_head_dim, cfg.kv_lora_rank
+        wk, wv = layer.kv_b_proj.weight.view(layer.n, d + v, k).split((d, v), 1)
+        sink = layer.kv_a_layernorm(layer.param_sink_compressed_kv)
+        layer.register_buffer("_flash_sink", sink.float(), persistent=False)
+        layer.register_buffer("_flash_pe", layer.param_sink_k_pe.float(), persistent=False)
+        layer.register_buffer("_flash_wk", wk.contiguous(), persistent=False)
+        layer.register_buffer("_flash_wv", wv.float().contiguous(), persistent=False)
+    return layer._flash_wk, layer._flash_wv, layer._flash_sink, layer._flash_pe
+
+
 def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
     from vllm.model_executor.layers.openpangu_v2 import _rotate
 
@@ -190,8 +206,8 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
         start = (pos + 1 - layer.window).clamp_min(0)
         idx = start + torch.arange(layer.window, device=x.device, dtype=torch.int32)
         selected = torch.where(idx <= pos, idx, -1).unsqueeze(1)
-    d, v, k = cfg.qk_nope_head_dim, cfg.v_head_dim, cfg.kv_lora_rank
-    wk, wv = layer.kv_b_proj.weight.view(layer.n, d + v, k).split((d, v), 1)
+    d = cfg.qk_nope_head_dim
+    wk, wv, sink, sink_pe = _inference_weights(layer)
     query = torch.bmm(qn.transpose(0, 1), wk).transpose(0, 1).contiguous()
     scale = (d + cfg.qk_rope_head_dim) ** -0.5
     out, maximum, total = torch.ops._C_ascend.npu_sparse_flash_attention(
@@ -215,14 +231,14 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
     context = merge_sinks(
         query,
         qr,
-        layer.kv_a_layernorm(layer.param_sink_compressed_kv),
-        layer.param_sink_k_pe,
+        sink,
+        sink_pe,
         scale,
         out,
         maximum,
         total,
     )
-    return torch.bmm(context.transpose(0, 1), wv.float().transpose(1, 2)).transpose(0, 1).flatten(1).to(x.dtype)
+    return torch.bmm(context.transpose(0, 1), wv.transpose(1, 2)).transpose(0, 1).flatten(1).to(x.dtype)
 
 
 def register_paged_mla():
