@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """OpenPangu Flash paged DSA/SWA for eager prefill and graph decode."""
 
+from functools import lru_cache
 from math import prod
 
 import torch
@@ -160,6 +161,30 @@ def _inference_weights(layer):
     return layer._flash_wk, layer._flash_wv, layer._flash_sink, layer._flash_pe
 
 
+@lru_cache(maxsize=1)
+def _rotary_table(device, theta, dim, max_len):
+    # The target and all three drafts use the same immutable per-device table.
+    # Reserve a final verification window for uncommitted speculative rows.
+    freq = theta ** (-torch.arange(0, dim, 2, device=device).float() / dim)
+    phase = torch.arange(max_len + 4, device=device)[:, None].float() * freq
+    c, s = phase.cos(), phase.sin()
+    return torch.cat((c, c, s, s), dim=-1)
+
+
+def _rotary_rows(table, positions):
+    # Read positions on device on every replay, including rejection and slot reuse.
+    rows = table.index_select(0, positions)
+    cos, sin = rows.view(len(positions), 1, 2, -1).unbind(2)
+    return cos.contiguous().unsqueeze(0), sin.contiguous().unsqueeze(0)
+
+
+def _rotate_cached(x, coefficients, interleaved):
+    # Keep coefficients and both products in FP32 as in the reference.
+    cos, sin = coefficients
+    result = torch_npu.npu_rotary_mul(x.float().unsqueeze(0), cos, sin, rotary_mode="half")
+    return result.squeeze(0).to(x.dtype)
+
+
 def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
     from vllm.model_executor.layers.openpangu_v2 import _rotate
 
@@ -181,10 +206,11 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
     _store(rope, slot, kr)
     if layer.indexer is not None:
         li = layer.indexer
+        rotate = _rotate_cached if isinstance(phase, tuple) else _rotate
 
         def rotate_first(t):
             r = cfg.qk_rope_head_dim
-            return torch.cat((_rotate(t[..., :r], phase, cfg.rope_interleave), t[..., r:]), dim=-1)
+            return torch.cat((rotate(t[..., :r], phase, cfg.rope_interleave), t[..., r:]), dim=-1)
 
         key = rotate_first(li.k_norm(li.wk(x)).unsqueeze(1)).squeeze(1)
         _store(index, slot, key)
@@ -246,5 +272,14 @@ def register_paged_mla():
 
     @OpenPanguPagedMLA.register_oot
     class AscendOpenPanguPagedMLA(OpenPanguPagedMLA):
+        def prepare_rotary(self, positions, theta, dim, interleaved, max_len):
+            if interleaved or dim != 64 or not max_len or positions.device.type != "npu":
+                return super().prepare_rotary(positions, theta, dim, interleaved, max_len)
+            # Keep the captured address alive even after another model loads.
+            if not hasattr(self, "_rope_table"):
+                table = _rotary_table(positions.device, theta, dim, max_len)
+                self.register_buffer("_rope_table", table, persistent=False)
+            return _rotary_rows(self._rope_table, positions), _rotate_cached
+
         def forward(self, layer, *args):
             return paged_mla(layer, *args)

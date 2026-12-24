@@ -172,3 +172,29 @@ def test_cached_mla_weights():
     assert torch.equal(pe, layer.param_sink_k_pe.float())
     assert all(x is y for x, y in zip(weights, _inference_weights(layer)))
     assert set(layer.state_dict()) == before
+
+
+def test_cached_rotary_reorder_rollback_and_limit(monkeypatch):
+    from vllm.model_executor.layers.openpangu_v2 import _rotate
+
+    from vllm_ascend.ops import openpangu_paged as ops
+
+    def rotary(x, cos, sin, rotary_mode):
+        assert x.dtype == cos.dtype == sin.dtype == torch.float32
+        assert rotary_mode == "half"
+        assert cos.shape == sin.shape == (1, x.shape[1], 1, 64)
+        assert cos.is_contiguous() and sin.is_contiguous()
+        a, b = x.chunk(2, -1)
+        return x * cos + torch.cat((-b, a), -1) * sin
+
+    monkeypatch.setattr(ops.torch_npu, "npu_rotary_mul", rotary)
+    table = ops._rotary_table(torch.device("cpu"), 6400000, 64, 256)
+    assert table is ops._rotary_table(torch.device("cpu"), 6400000, 64, 256)
+    for p in ([0], [0, 255, 256, 258], [254, 0, 1, 254]):
+        positions = torch.tensor(p)
+        rows = ops._rotary_rows(table, positions)
+        phase = positions[:, None, None].float() * (6400000 ** (-torch.arange(0, 64, 2).float() / 64))
+        for heads in (1, 12, 24):
+            x = torch.randn(len(p), heads, 128).bfloat16()[..., :64]
+            expected = _rotate(x, phase, False)
+            assert torch.equal(ops._rotate_cached(x, rows, False), expected)
