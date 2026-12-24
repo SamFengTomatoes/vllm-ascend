@@ -202,7 +202,9 @@ def postprocess_mamba_fused_kernel(
             num_elems_to_copy = (conv_width - accept_token_bias).to(tl.int64) * state_inner_size
             copy_size = num_elems_to_copy * state_elem_size
     else:
-        actual_src_block_idx = src_block_idx + accept_token_bias
+        # A negative width denotes a position-indexed ring. Its rejected
+        # rows are skipped by position in the next forward, never shifted.
+        actual_src_block_idx = tl.where(conv_width < 0, src_block_idx, src_block_idx + accept_token_bias)
         actual_src_block_id = tl.load(block_table_base + actual_src_block_idx).to(tl.int64)
         src_addr = state_base_addr + actual_src_block_id * state_block_stride
         dst_addr = state_base_addr + dest_block_id * state_block_stride

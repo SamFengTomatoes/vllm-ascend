@@ -68,3 +68,51 @@ python3 src/vllm-ascend/script/debug/compare_rope.py 24 25
 
 - check_launcher.py 无需容器。bench_rope.py、bench_hc_post.py、bench_ring.py 比较 NPU 单算子耗时。probe_ring.py、probe_stage.py、probe_triton_ring.py 验证状态页、回退和预填。probe_sparse.py 和 probe_verify_sfa.py 验证稀疏注意力。使用 verify_devices.py 核对映射。仅在服务退出、逐卡复查健康与空闲、设置运行时及 custom_transformer 环境后在容器中运行。
 - offline_*.py 是需要显式指定文件的 pytest 用例，避免普通 CI 自动收集真实权重实验。用例依赖对应的 BF16 快照、导出权重、ModelSlim 和 /project/artifacts 目录。offline_stream.py 生成基准 logits 后才能运行 offline_export_logits.py。offline_slim.py 生成冒烟样本后才能运行 offline_w4a8_npu.py。compare_quality.py 对齐逐层参考实现。openpangu_w4a8.yaml 用于检查候选量化范围。
+
+## align
+
+仅作功能回归。保持两仓配套、同一卡组和 0.85，先确认设备空闲。以下命令在宿主机项目根执行。先分别核对两仓工作区干净和提交，再拉取。若容器内 runtime 为独立副本，先核实实际导入文件与项目源码一致。
+
+```bash
+cd /kvcachepool/part1/openpangu2-flash-910b4
+export CONTAINER=openpangu2-flash-910b4-dev CARDS=4,5,6,7 TP=4 PROFILE=mtp PORT=18082
+d=/project/src/vllm-ascend/script/debug
+s=src/vllm-ascend/script/serve/openpangu.sh
+run=(docker exec -e ASCEND_VISIBLE_DEVICES="$CARDS" -e PYTHONPATH=/project/runtime "$CONTAINER")
+for repo in src/vllm src/vllm-ascend; do
+  git -C "$repo" status -sb
+  git -C "$repo" rev-parse HEAD
+done
+```
+
+下列检查只在两个版本核实完毕且服务尚未启动时运行。设备有进程或状态不明即退出。先检查常规 Python 路径、真实 NPU 跨页复制和图回放，再启动模型。
+
+```bash
+(
+  set -euo pipefail
+  for id in 4 5 6 7; do
+    timeout 10 npu-smi info -i "$id" -t proc-mem | grep -q 'No process in device'
+  done
+  "${run[@]}" bash -lc 'cd /project/src/vllm && python3 -m pytest -q tests/model_executor/layers/test_openpangu_{align,v2}.py'
+  "${run[@]}" bash -lc 'cd /project/src/vllm-ascend && python3 -m pytest -q tests/ut/patch/worker/test_openpangu_align.py'
+  "${run[@]}" bash -lc 'export PYTHONPATH=/project/runtime:$PYTHONPATH; python3 "$1/probe_align_npu.py" && python3 "$1/probe_ring.py"' _ "$d"
+)
+```
+
+两次启动分别执行以下命令。第一轮使用 PREFIX_CACHING=0，第二轮使用 1。保留同一个 tag。每轮看到 health 返回 ready 后再运行下面的探针。服务仅供本次测试独占，停止前核对启动日志和 PID。若启动失败先检查日志，禁止停用其他服务。
+
+```bash
+tag=align-tp$TP-$(date +%Y%m%d-%H%M%S)
+export PREFIX_CACHING=0
+bash "$s" config && bash "$s" start
+# 等待服务就绪
+bash "$s" health && "${run[@]}" python3 -u "$d/probe_prefix.py" --port "$PORT" --out "/project/logs/$tag-cold.jsonl"
+bash "$s" stop
+export PREFIX_CACHING=1
+bash "$s" config && bash "$s" start
+# 等待服务就绪
+bash "$s" health && "${run[@]}" python3 -u "$d/probe_prefix.py" --port "$PORT" --baseline "/project/logs/$tag-cold.jsonl" --out "/project/logs/$tag-align.jsonl"
+bash "$s" stop
+```
+
+每组固定 8 请求、每条 8 个输出，完整请求响应逐条保存，拒绝覆盖已有文件。先过 127、128、129 边界，再预填共享 2048 token 的 A，双请求并发分叉 A/B，复读 A，最后一条 2174 输入跨 2176 边界。预期短输入和整块 128 无命中，四条长复用请求各命中 2048，检查实际命中数及每条输出 ID 与关闭缓存对照一致。出现偏差先保留两组原文、首个差异位置、调度分块和投机接受日志，另用 PROFILE=graph 缩小范围。检查主干与草稿回放日志、缓存容量和有无抢占。TP=2 时为每个 DP 引擎分别指定 --rank 0 或 --rank 1，两组使用同一个 rank，使用不同的输出文件。此用例不测吞吐或 128K 容量。

@@ -25,7 +25,7 @@ bash "$launcher" health && docker exec "$CONTAINER" curl -fsS \
   -d '{"model":"openpangu-flash","prompt":[148899,33949,4223,5744],"add_special_tokens":false,"temperature":0,"max_tokens":8}'
 ```
 
-start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预期输出 openpangu-flash ready。生成应返回 HTTP 200 和 choices。首个多 token 请求之后核查本次启动日志中的 Chunked prefill、FULL_DECODE_ONLY、Graph capturing finished 和 ACL graph replay is active。固定归约，前缀缓存和异步调度均关闭。
+start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预期输出 openpangu-flash ready。生成应返回 HTTP 200 和 choices。首个多 token 请求之后核查本次启动日志中的 Chunked prefill、FULL_DECODE_ONLY、Graph capturing finished 和 ACL graph replay is active。固定归约，异步调度关闭。前缀缓存默认关闭。
 
 | 参数 | 默认值与范围 |
 |---|---|
@@ -34,6 +34,7 @@ start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预�
 | CARDS | 4,5,6,7。四个独立物理编号，必须与实际设备节点一致 |
 | MODEL | /project/weights/openPangu-2.0-Flash-W4A8-ssz，可切换为 /project/weights 下的已验证同格式目录 |
 | PROFILE | mtp 为三层草稿、128 token 页、FULL_DECODE_ONLY。graph 为无投机解码图。hc 为融合 mHC 的 eager 对照。reference 为 eager 参考。trace 额外启用逐层调试钩子 |
+| PREFIX_CACHING | 0 默认关闭，1 仅用于 graph 或 mtp 的 align 实验。显式返回 prompt_tokens_details.cached_tokens。要求两个项目分支同步至包含环形页复制支持的版本，禁止混用旧版后端。见[短测](../debug/README.md#align) |
 | TP | 4 或 2，DP 自动取 4/TP，EP4 |
 | BATCH_TOKENS | TP4 mtp 默认 2048，也可选 512。其余配置传 512。reference、trace 实际使用 256、2 个请求，其他模式最多 8 个请求 |
 | MAX_LEN | 131072，单请求输入输出合计上限，可设 256 至 131072 |

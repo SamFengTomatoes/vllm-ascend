@@ -13,6 +13,14 @@ profile=${PROFILE:-mtp}
 budget=512
 if [[ $tp == 4 && $profile == mtp ]]; then budget=2048; fi
 batch_tokens=${BATCH_TOKENS:-$budget}
+prefix_caching=${PREFIX_CACHING:-0}
+prefix_args=(--no-enable-prefix-caching)
+if [[ "$prefix_caching" == 1 ]]; then
+    [[ "$profile" == mtp || "$profile" == graph ]] || exit 2
+    prefix_args=(--enable-prefix-caching --mamba-cache-mode align --enable-prompt-tokens-details)
+elif [[ "$prefix_caching" != 0 ]]; then
+    exit 2
+fi
 profiler=${NPUPROFILE:-0}
 [[ $profiler == 0 || $profiler == 1 ]] || exit 2
 [[ "$batch_tokens" == 512 || ( "$batch_tokens" == 2048 && "$profile" == mtp && "$tp" == 4 ) ]] || exit 2
@@ -28,6 +36,9 @@ extras=()
 case "$profile" in
     graph|mtp)
         draft=0
+        if [[ $profile == graph && $prefix_caching == 1 ]]; then
+            extras+=(--block-size 128)
+        fi
         if [[ $profile == mtp ]]; then
             draft=3
             extras+=(--cudagraph-metrics --block-size 128)
@@ -52,7 +63,7 @@ fi
 command=(vllm serve "$model" --host 127.0.0.1 --port "$port" --served-model-name "$name"
     --tensor-parallel-size "$tp" --data-parallel-size "$((4 / tp))" --enable-expert-parallel
     --trust-remote-code --quantization ascend --dtype bfloat16
-    --enable-chunked-prefill --no-enable-prefix-caching --max-model-len "$length"
+    --enable-chunked-prefill "${prefix_args[@]}" --max-model-len "$length"
     --max-num-batched-tokens "$batch" --max-num-seqs "$seqs" --gpu-memory-utilization 0.85
     --no-async-scheduling --generation-config vllm "${extras[@]}")
 if [[ ${1:-} == config ]]; then

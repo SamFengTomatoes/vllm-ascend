@@ -52,10 +52,18 @@ def main():
             "cudagraph_capture_sizes": [4, 8, 16, 32],
         }
         assert "--profiler-config" not in a
+        warm = argv(TP=tp, PREFIX_CACHING="1")
+        assert warm.count("--enable-prefix-caching") == 1
+        assert "--no-enable-prefix-caching" not in warm
+        assert "--enable-prompt-tokens-details" in warm
+        assert arg(warm, "--mamba-cache-mode") == "align"
+        assert arg(warm, "--compilation-config") == arg(a, "--compilation-config")
+        assert arg(warm, "--gpu-memory-utilization") == "0.85"
         b = argv(profiler=True, TP=tp)
         assert b[:-2] == a
         assert json.loads(arg(b, "--profiler-config"))["max_iterations"] == 3
     assert arg(argv(BATCH_TOKENS="512"), "--max-num-batched-tokens") == "512"
+    assert arg(argv(PROFILE="graph", PREFIX_CACHING="1"), "--block-size") == "128"
     graph = argv(PROFILE="graph")
     assert "--speculative-config" not in graph
     assert json.loads(arg(graph, "--compilation-config"))["cudagraph_capture_sizes"] == [1, 2, 4, 8]
@@ -64,6 +72,8 @@ def main():
     for bad in (
         {"TP": "2", "BATCH_TOKENS": "2048"},
         {"TP": "3"},
+        {"PREFIX_CACHING": "yes"},
+        {"PROFILE": "reference", "PREFIX_CACHING": "1"},
         {"NPUPROFILE": "2"},
         {"PROFILE": "bad"},
         {"PORT": "65536"},
