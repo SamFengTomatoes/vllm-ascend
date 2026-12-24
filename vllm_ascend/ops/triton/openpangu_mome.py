@@ -32,6 +32,10 @@ def _verify_kernel(
     b = tl.load(base + ((r + 5) % 6) * CHANNELS + channel)
     a = tl.where((first >= 2) & (slot > 0), a.to(tl.float32), 0.0)
     b = tl.where((first >= 1) & (slot > 0), b.to(tl.float32), 0.0)
+    # Match the reference page on recycled slots, including unwritten
+    # predecessors. Otherwise rows 4/5 could retain the previous request.
+    tl.store(base + ((r + 4) % 6) * CHANNELS + channel, a, mask=(first < 2) & (slot > 0))
+    tl.store(base + ((r + 5) % 6) * CHANNELS + channel, b, mask=(first < 1) & (slot > 0))
     w0 = tl.load(Weight + channel).to(tl.float32)
     w1 = tl.load(Weight + CHANNELS + channel).to(tl.float32)
     w2 = tl.load(Weight + 2 * CHANNELS + channel).to(tl.float32)

@@ -112,8 +112,6 @@ def test_fused_mtp_page_writes():
         y = verify_window(x.npu(), w, actual, slots.npu(), positions.npu())
         ref = verify_conv(x, weight, expected, None, slots, positions)
         torch.testing.assert_close(y.cpu(), ref, atol=0.04, rtol=0.02)
-        for b, s in enumerate(slots):
-            ids = positions.view(2, 4)[b] % 6
-            assert torch.equal(actual[s.item()].cpu()[ids], expected[s][ids])
+        assert torch.equal(actual.cpu(), expected), f"page mismatch at iteration {i}"
     assert pages[:, :2048].equal(original[:, :2048])
     assert pages[:, 2048 + 6 * channels :].equal(original[:, 2048 + 6 * channels :])
