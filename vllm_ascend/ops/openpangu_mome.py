@@ -77,6 +77,10 @@ def register_openpangu_mome(*, fuse_mhc: bool = False):
         def forward(self, op, x, pages, offsets, slots, flags):
             if not hasattr(op, "_packed_weight"):
                 op.register_buffer("_packed_weight", pack_mome_weight(op.weight), persistent=False)
+            if offsets is None:
+                from vllm_ascend.ops.openpangu_paged import decode_conv
+
+                return decode_conv(x, op._packed_weight, pages, slots, flags)
             return openpangu_mome(x, op._packed_weight, pages, offsets, slots, flags)
 
     if fuse_mhc:

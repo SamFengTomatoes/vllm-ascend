@@ -5501,6 +5501,18 @@ class NPUModelRunner(GPUModelRunner):
                     group_kernel_block_size or current_kv_cache_spec.block_size
                 )
 
+                if (
+                    getattr(self.model_config.hf_text_config, "model_type", None) == "openpangu_v2"
+                    and (self.vllm_config.additional_config or {}).get("openpangu_paged_mla", False)
+                ):
+                    from vllm_ascend.ops.openpangu_paged import cache_planes
+
+                    kv_caches[layer_name] = cache_planes(
+                        kv_cache_raw_tensors[layer_name], current_kv_cache_spec,
+                        kv_cache_config.num_blocks, self.vllm_config.cache_config.block_size,
+                    )
+                    continue
+
                 if self._is_c8_mxfp_kv_cache(current_kv_cache_spec):
                     raw = kv_cache_raw_tensors[layer_name]
                     if not isinstance(raw, torch.Tensor):

@@ -956,6 +956,10 @@ def register_ascend_customop(vllm_config: VllmConfig | None = None):
 
         extra = vllm_config.additional_config or {}
         register_openpangu_mome(fuse_mhc=extra.get("openpangu_fuse_mhc", False))
+        if extra.get("openpangu_paged_mla", False):
+            from vllm_ascend.ops.openpangu_paged import register_paged_mla
+
+            register_paged_mla()
 
     for name, op_cls in REGISTERED_ASCEND_OPS.items():
         CustomOp.register_oot(_decorated_op_cls=op_cls, name=name)
