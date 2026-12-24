@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""OpenPangu V2 MoME for packed, unpadded prefill and decode batches."""
+
+import torch
+
+
+def pack_mome_weight(weight: torch.Tensor) -> torch.Tensor:
+    """Convert a checkpoint depthwise kernel [C, 1, W] to AscendC [W, C] once."""
+    if weight.ndim != 3 or weight.shape[1] != 1 or weight.shape[2] != 3:
+        raise ValueError("Expected Flash MoME weight [channels, 1, 3]")
+    return weight[:, 0].T.contiguous()
+
+
+def openpangu_mome(
+    x: torch.Tensor,
+    packed_weight: torch.Tensor,
+    state: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    cache_indices: torch.Tensor,
+    has_initial_state: torch.Tensor,
+) -> torch.Tensor:
+    """Update the raw two-token histories and add the convolution to the input.
+
+    Callers supply one distinct nonzero slot per live request, no padding, and
+    separate state for each of the three projections. Clear has_initial_state
+    when a slot is recycled. The variable-length kernel also handles one-token
+    chunks so a batch may mix new requests and continuations.
+    """
+    if x.ndim != 2 or packed_weight.shape != (3, x.shape[1]):
+        raise ValueError("Expected [tokens, channels] input and packed [3, channels] weight")
+    if state.ndim != 3 or state.shape[1:] != (2, x.shape[1]) or not state.is_contiguous():
+        # A contiguous temporary would discard writes to the caller's page.
+        raise ValueError("Expected contiguous MoME state [slots, 2, channels]")
+    if state.dtype != x.dtype or packed_weight.dtype != x.dtype:
+        raise ValueError("MoME input, weight and state must have the same dtype")
+    batch = cache_indices.numel()
+    if cache_indices.shape != (batch,) or has_initial_state.shape != (batch,) or query_start_loc.shape != (batch + 1,):
+        raise ValueError("Expected one slot and initial state flag per sequence")
+    if x.shape[0] == 0:
+        return torch.empty_like(x)
+    if not batch:
+        raise ValueError("Nonempty MoME input requires request metadata")
+    from fla_npu.ops.ascendc import causal_conv1d_fn
+
+    filtered = causal_conv1d_fn(
+        x.contiguous(),
+        packed_weight,
+        None,
+        conv_states=state,
+        query_start_loc=query_start_loc,
+        cache_indices=cache_indices,
+        has_initial_state=has_initial_state,
+        activation=None,
+        pad_slot_id=-1,
+        null_block_id=0,
+    )
+    return x + filtered
