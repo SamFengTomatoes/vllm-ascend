@@ -56,6 +56,26 @@ class TestAscendW4A8DynamicFusedMoEMethod(TestBase):
         with self.assertRaisesRegex(ValueError, "tp>16"):
             AscendW4A8DynamicFusedMoEMethod()
 
+    @patch("vllm_ascend.quantization.methods.w4a8.w4a8.get_current_vllm_config")
+    @patch("vllm_ascend.quantization.methods.w4a8.w4a8.get_mc2_group")
+    @patch("torch.distributed.get_rank", return_value=0)
+    def test_openpangu_separate_gmm(self, _rank, _group, current):
+        from vllm_ascend.utils import enable_sfa, model_uses_sfa_sparse
+
+        cfg = current.return_value
+        cfg.quant_config.quant_description = {}
+        cfg.quant_config.get_name.return_value = ASCEND_QUANTIZATION_METHOD
+        cfg.model_config.hf_text_config = Mock(
+            spec=["model_type", "index_topk"], model_type="openpangu_v2", index_topk=2048
+        )
+        cfg.use_v2_model_runner = True
+        cfg.parallel_config.enable_eplb = False
+        method = AscendW4A8DynamicFusedMoEMethod()
+        self.assertFalse(method.supports_fused_activation("silu"))
+        self.assertTrue(self.quant_method.supports_fused_activation("silu"))
+        self.assertFalse(enable_sfa(cfg))
+        self.assertFalse(model_uses_sfa_sparse(cfg.model_config))
+
     def test_get_weight(self):
         param_dict = self.quant_method.get_weight(self.experts, self.input_size, self.output_size, torch.bfloat16)
         self.assertEqual(param_dict["w13_weight"].dtype, torch.int8)

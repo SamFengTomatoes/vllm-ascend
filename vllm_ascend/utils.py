@@ -208,6 +208,9 @@ def model_uses_sfa_sparse(model_config: Any | None) -> bool:
     hf_config = getattr(model_config, "hf_config", None)
     if hf_text_config is None:
         return False
+    # Flash stores its index keys inside the same page as the compressed KV.
+    if getattr(hf_text_config, "model_type", None) == "openpangu_v2":
+        return False
     if model_uses_kpool_indexer(model_config):
         return False
     return (
@@ -1943,6 +1946,9 @@ def enable_sfa(vllm_config) -> bool:
         return False
     hf_text_config = getattr(model_config, "hf_text_config", None)
     if hf_text_config is None:
+        return False
+    # Flash stores its index keys inside the same page as the compressed KV.
+    if getattr(hf_text_config, "model_type", None) == "openpangu_v2":
         return False
     if model_uses_kpool_indexer(model_config):
         return False

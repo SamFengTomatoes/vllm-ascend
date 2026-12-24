@@ -129,6 +129,12 @@ class AscendW4A8DynamicFusedMoEMethod(AscendMoEScheme):
         # Only per-channel W4A8 is supported, this parameter will be removed soon.
         self.is_per_channel_weight = True
         self.quant_method = vllm_config.quant_config.get_name()
+        # On 910B4 the fused kernel faults on Flash expert shapes. Keep
+        # ModelSlim's [experts, 1, channels] scales for the separate A8W4 GMM.
+        model_config = getattr(vllm_config, "model_config", None)
+        hf_config = getattr(model_config, "hf_text_config", None)
+        if self.quant_method == ASCEND_QUANTIZATION_METHOD and getattr(hf_config, "model_type", None) == "openpangu_v2":
+            self.fused_activations = frozenset()
         self.tp_size = (
             1 if vllm_config.parallel_config.enable_expert_parallel else get_tensor_model_parallel_world_size()
         )
@@ -558,4 +564,5 @@ class AscendW4A8DynamicFusedMoEMethod(AscendMoEScheme):
 
         layer.w13_scale_bias.data = layer.w13_scale_bias.data.transpose(1, 2).contiguous().sum(axis=1)
         layer.w2_scale_bias.data = layer.w2_scale_bias.data.transpose(1, 2).contiguous().sum(axis=1)
-        layer.w13_weight_scale.data = self.maybe_squeeze_per_channel_weight_scale(layer.w13_weight_scale.data)
+        if self.fused_activations:
+            layer.w13_weight_scale.data = self.maybe_squeeze_per_channel_weight_scale(layer.w13_weight_scale.data)
