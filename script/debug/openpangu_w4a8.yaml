@@ -1,0 +1,42 @@
+# Calibration candidate. Target main decoder layers only. Quality not yet measured.
+apiversion: modelslim_v1
+metadata:
+  config_id: openpangu_2_flash_w4a8
+  score: 0
+  verified_model_types: []
+  label:
+    w_bit: 4
+    a_bit: 8
+    is_sparse: false
+    kv_cache: false
+spec:
+  process:
+    - type: group
+      configs:
+        - type: linear_quant
+          qconfig:
+            act: &a8 {scope: per_token, dtype: int8, symmetric: true, method: minmax}
+            weight: {scope: per_channel, dtype: int4, symmetric: true, method: ssz}
+          include:
+            - "model.layers.*.mlp.experts.*.gate_proj"
+            - "model.layers.*.mlp.experts.*.up_proj"
+            - "model.layers.*.mlp.experts.*.down_proj"
+          exclude: &mtp
+            - "model.layers.46.*"
+            - "model.layers.47.*"
+            - "model.layers.48.*"
+        - type: linear_quant
+          qconfig:
+            act: *a8
+            weight: {scope: per_channel, dtype: int8, symmetric: true, method: minmax}
+          include:
+            - "model.layers.*.self_attn.q_b_proj"
+            - "model.layers.*.self_attn.o_proj"
+            - "model.layers.0.mlp.*_proj"
+            - "model.layers.1.mlp.*_proj"
+            - "model.layers.*.mlp.shared_experts.*_proj"
+          exclude: *mtp
+  dataset: qwen3_cot_w4a4.json
+  save:
+    - type: ascendv1_saver
+      part_file_size: 4

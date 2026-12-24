@@ -1,0 +1,76 @@
+"""Check the launcher's actual argv locally without Docker or device access."""
+
+import json
+import os
+import shlex
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def argv(*, profiler=False, invalid=False, **env):
+    script = ROOT / ("debug/serve_probe.sh" if profiler else "serve/openpangu.sh")
+    result = subprocess.run(
+        ["bash", str(script), "config"],
+        env={"PATH": os.environ["PATH"], **env},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == (2 if invalid else 0), (result, env)
+    return shlex.split(result.stdout)
+
+
+def arg(values, flag):
+    assert values.count(flag) == 1
+    return values[values.index(flag) + 1]
+
+
+def main():
+    for tp, dp, budget in [("4", "1", "2048"), ("2", "2", "512")]:
+        a = argv(TP=tp)
+        assert a[:2] == ["vllm", "serve"]
+        assert arg(a, "--tensor-parallel-size") == tp and arg(a, "--data-parallel-size") == dp
+        assert arg(a, "--max-num-batched-tokens") == budget
+        for flag in [
+            "--no-async-scheduling",
+            "--enable-chunked-prefill",
+            "--no-enable-prefix-caching",
+            "--enable-expert-parallel",
+        ]:
+            assert a.count(flag) == 1
+        for flag, value in [
+            ("--max-model-len", "131072"),
+            ("--block-size", "128"),
+            ("--max-num-seqs", "8"),
+            ("--gpu-memory-utilization", "0.85"),
+        ]:
+            assert arg(a, flag) == value
+        assert json.loads(arg(a, "--speculative-config")) == {"method": "mtp", "num_speculative_tokens": 3}
+        assert json.loads(arg(a, "--compilation-config")) == {
+            "cudagraph_mode": "FULL_DECODE_ONLY",
+            "cudagraph_capture_sizes": [4, 8, 16, 32],
+        }
+        assert "--profiler-config" not in a
+        b = argv(profiler=True, TP=tp)
+        assert b[:-2] == a
+        assert json.loads(arg(b, "--profiler-config"))["max_iterations"] == 3
+    assert arg(argv(BATCH_TOKENS="512"), "--max-num-batched-tokens") == "512"
+    graph = argv(PROFILE="graph")
+    assert "--speculative-config" not in graph
+    assert json.loads(arg(graph, "--compilation-config"))["cudagraph_capture_sizes"] == [1, 2, 4, 8]
+    for mode in ("hc", "reference", "trace"):
+        assert "--enforce-eager" in argv(PROFILE=mode)
+    for bad in (
+        {"TP": "2", "BATCH_TOKENS": "2048"},
+        {"TP": "3"},
+        {"NPUPROFILE": "2"},
+        {"PROFILE": "bad"},
+        {"PORT": "65536"},
+    ):
+        argv(invalid=True, **bad)
+    print("launcher arguments OK")
+
+
+if __name__ == "__main__":
+    main()

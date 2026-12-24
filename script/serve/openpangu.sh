@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Run on the Ascend host. Keep the API on the container loopback interface.
+set -euo pipefail
+container=${CONTAINER:-openpangu2-flash-910b4-dev}
+root=${PROJECT_DIR:-/kvcachepool/part1/openpangu2-flash-910b4}
+cards=${CARDS:-4,5,6,7}
+model=${MODEL:-/project/weights/openPangu-2.0-Flash-W4A8-ssz}
+tp=${TP:-4}
+port=${PORT:-18082}
+length=${MAX_LEN:-131072}
+name=openpangu-flash
+profile=${PROFILE:-mtp}
+budget=512
+if [[ $tp == 4 && $profile == mtp ]]; then budget=2048; fi
+batch_tokens=${BATCH_TOKENS:-$budget}
+profiler=${NPUPROFILE:-0}
+[[ $profiler == 0 || $profiler == 1 ]] || exit 2
+[[ "$batch_tokens" == 512 || ( "$batch_tokens" == 2048 && "$profile" == mtp && "$tp" == 4 ) ]] || exit 2
+[[ $profile == trace || $profile == reference || $profile == hc || $profile == graph || $profile == mtp ]] || exit 2
+[[ "$cards" =~ ^[0-9]+(,[0-9]+){3}$ && "$port" =~ ^[1-9][0-9]{3,4}$ && "$port" -le 65535 ]] || exit 2
+[[ "$length" =~ ^[1-9][0-9]{2,5}$ && "$length" -ge 256 && "$length" -le 131072 ]] || exit 2
+[[ "$tp" == 4 || "$tp" == 2 ]] || exit 2
+[[ "$model" == /project/weights/* && "$model" != *..* ]] || exit 2
+# Build one argv for the local preview, regular service and profiling runs.
+batch=$batch_tokens
+seqs=8
+extras=()
+case "$profile" in
+    graph|mtp)
+        draft=0
+        if [[ $profile == mtp ]]; then
+            draft=3
+            extras+=(--cudagraph-metrics --block-size 128)
+            extras+=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":$draft}")
+        fi
+        width=$((1 + draft))
+        sizes="[$width,$((2 * width)),$((4 * width)),$((8 * width))]"
+        extras+=(--compilation-config "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"cudagraph_capture_sizes\":$sizes}")
+        extras+=(--additional-config '{"openpangu_fuse_mhc":true,"openpangu_paged_mla":true}')
+        ;;
+    hc) extras+=(--enforce-eager --additional-config '{"openpangu_fuse_mhc":true}') ;;
+    reference|trace)
+        batch=256
+        seqs=2
+        extras+=(--enforce-eager)
+        if [[ $profile == trace ]]; then extras+=(--worker-extension-cls trace_flash.Trace); fi
+        ;;
+esac
+if [[ $profiler == 1 ]]; then
+    extras+=(--profiler-config '{"profiler":"torch","torch_profiler_dir":"/project/logs/npu-profile","torch_profiler_with_stack":false,"ignore_frontend":true,"delay_iterations":2,"max_iterations":3}')
+fi
+command=(vllm serve "$model" --host 127.0.0.1 --port "$port" --served-model-name "$name"
+    --tensor-parallel-size "$tp" --data-parallel-size "$((4 / tp))" --enable-expert-parallel
+    --trust-remote-code --quantization ascend --dtype bfloat16
+    --enable-chunked-prefill --no-enable-prefix-caching --max-model-len "$length"
+    --max-num-batched-tokens "$batch" --max-num-seqs "$seqs" --gpu-memory-utilization 0.85
+    --no-async-scheduling --generation-config vllm "${extras[@]}")
+if [[ ${1:-} == config ]]; then
+    printf '%q ' "${command[@]}"
+    printf '\n'
+    exit 0
+fi
+cd "$root"
+[[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/project"}}{{.Source}}{{end}}{{end}}' "$container")" == "$(pwd -P)" ]] || {
+    echo "Unexpected /project mount" >&2
+    exit 1
+}
+run=(docker exec -e "ASCEND_VISIBLE_DEVICES=$cards" "$container")
+pidfile="/project/logs/openpangu-$port.pid"
+logfile="/project/logs/openpangu-$port.log"
+status() {
+    "${run[@]}" bash -ec '
+        test -s "$1"
+        read -r pid < "$1"
+        [[ $pid =~ ^[1-9][0-9]*$ && $(ps -p "$pid" -o comm=) == vllm ]]
+        ps -p "$pid" -o args= | grep -F -- "vllm serve $2 --host 127.0.0.1 --port $3 --served-model-name openpangu-flash " >/dev/null
+        if [[ $4 == stop ]]; then
+            kill -INT "$pid"
+            for ((i=0;i<120;i++)); do
+                if ! test -d "/proc/$pid"; then exit 0; fi
+                sleep 1
+            done
+            echo "Process still present. Check logs." >&2
+            exit 1
+        fi
+    ' _ "$pidfile" "$model" "$port" "$1"
+}
+health() {
+    status health &&
+    "${run[@]}" python3 -c '
+from urllib.request import urlopen
+import sys, json
+base = "http://127.0.0.1:" + sys.argv[1]
+with urlopen(base + "/health", timeout=10) as response:
+    if response.status != 200:
+        sys.exit(1)
+with urlopen(base + "/v1/models", timeout=10) as response:
+    if "openpangu-flash" not in {m["id"] for m in json.load(response)["data"]}:
+        sys.exit(1)
+print("openpangu-flash ready")
+' "$port"
+}
+start() {
+    for repo in src/vllm src/vllm-ascend; do
+        [[ "$(git -C "$repo" branch --show-current)" == proj/openpangu2-flash-910b4 ]]
+        git -C "$repo" rev-parse --short HEAD
+    done
+    mkdir -p logs cache/vllm
+    IFS=, read -r -a ids <<< "$cards"
+    expected=$(printf '/dev/davinci%s\n' "${ids[@]}" | sort -u)
+    [[ $(wc -l <<< "$expected") -eq 4 ]]
+    [[ "$("${run[@]}" sh -c 'ls /dev/davinci[0-9]* | sort')" == "$expected" ]]
+    for id in "${ids[@]}"; do
+        state=$(timeout 10 npu-smi info -i "$id" -t health)
+        [[ $(grep -c 'Health .*OK' <<< "$state") -ge 2 ]]
+        timeout 10 npu-smi info -i "$id" -t proc-mem | grep -q 'No process in device'
+    done
+    "${run[@]}" bash -ec '
+        test -s "$1/model.safetensors.index.json"
+        test -s "$1/quant_model_description.json"
+        test -d /project/runtime/vllm
+        test -d /project/runtime/vllm_ascend
+        test -r /project/src/vllm-ascend/script/serve/verify_cards.py
+        python3 -c "import socket,sys
+with socket.socket() as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((sys.argv[1], int(sys.argv[2])))
+    sock.listen(1)" 127.0.0.1 "$2"
+    ' _ "$model" "$port"
+    "${run[@]}" bash -lc 'python3 /project/src/vllm-ascend/script/serve/verify_cards.py'
+    # Device verification and runtime setup can take time on this shared host.
+    for id in "${ids[@]}"; do
+        timeout 10 npu-smi info -i "$id" -t proc-mem | grep -q 'No process in device' || {
+            echo "Card $id busy or status unavailable. Startup cancelled." >&2
+            exit 1
+        }
+    done
+    docker exec -d -e "ASCEND_VISIBLE_DEVICES=$cards" "$container" bash -lc '
+        set -eu
+        cd /project
+        pidfile=$1
+        logfile=$2
+        profile=$3
+        profiler=$4
+        shift 4
+        exec >>"$logfile" 2>&1
+        date -u
+        export PYTHONPATH="/project/runtime:${PYTHONPATH:-}"
+        export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=3 HCCL_DETERMINISTIC=true LCCL_DETERMINISTIC=1
+        export VLLM_HOST_IP=127.0.0.1 GLOO_SOCKET_IFNAME=lo HCCL_IF_IP=127.0.0.1
+        export VLLM_WORKER_MULTIPROC_METHOD=spawn VLLM_CACHE_ROOT=/project/cache/vllm
+        if [[ $profile == trace ]]; then
+            export PYTHONPATH="/project/src/vllm-ascend/script/debug:$PYTHONPATH"
+        elif [[ $profile != reference ]]; then
+            vendor=/vllm-workspace/vllm-ascend/vllm_ascend/_cann_ops_custom/vendors/custom_transformer
+            test -f "$vendor/op_api/lib/libcust_opapi.so"
+            export ASCEND_CUSTOM_OPP_PATH="$vendor${ASCEND_CUSTOM_OPP_PATH:+:$ASCEND_CUSTOM_OPP_PATH}"
+            export LD_LIBRARY_PATH="$vendor/op_api/lib:${LD_LIBRARY_PATH:-}"
+        fi
+        if [[ $profiler == 1 ]]; then mkdir -p /project/logs/npu-profile; fi
+        echo "$$" >"$pidfile"
+        exec "$@"
+    ' _ "$pidfile" "$logfile" "$profile" "$profiler" "${command[@]}"
+    echo "Startup requested. See $root/logs/openpangu-$port.log"
+}
+case "${1:-}" in
+    start) start ;;
+    health) health ;;
+    stop) status stop ;;
+    restart) status stop; start ;;
+    *) echo "Usage: bash openpangu.sh {config|start|health|stop|restart}" >&2; exit 2 ;;
+esac
