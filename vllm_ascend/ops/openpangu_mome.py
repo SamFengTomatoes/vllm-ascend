@@ -67,3 +67,14 @@ def openpangu_mome(
     if kernel_state is not state:
         state[cache_indices.long()] = kernel_state[1:]
     return x + filtered
+
+
+def register_openpangu_mome():
+    from vllm.model_executor.models.openpangu_v2 import OpenPanguSlotConv
+
+    @OpenPanguSlotConv.register_oot
+    class AscendOpenPanguSlotConv(OpenPanguSlotConv):
+        def forward(self, op, x, pages, offsets, slots, flags):
+            if not hasattr(op, "_packed_weight"):
+                op.register_buffer("_packed_weight", pack_mome_weight(op.weight), persistent=False)
+            return openpangu_mome(x, op._packed_weight, pages, offsets, slots, flags)
