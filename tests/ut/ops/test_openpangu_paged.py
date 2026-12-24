@@ -57,3 +57,32 @@ def test_merge_sinks():
     out = real.softmax(-1) @ k[5:]
     result = merge_sinks(q, qr, k[:5], kr[:5], 0.2, out, maximum[None], total[None])
     torch.testing.assert_close(result, scores.softmax(-1) @ k)
+
+
+def test_mtp3_rejection_reorder_and_reuse():
+    from vllm_ascend.ops.openpangu_paged import verify_conv
+
+    torch.manual_seed(13)
+    base = torch.randn(8, 11, 16)
+    untouched = base.clone()
+    pages = base[:, 2:8]
+    w = torch.randn(3, 16)
+    accepted = {2: [], 5: []}
+    for step in range(10):
+        slots = [2, 5, 0, 0] if step % 2 else [5, 2, 0, 0]
+        if step == 6:
+            accepted[2] = []
+        x = torch.randn(4, 4, 16)
+        pos = torch.tensor([len(accepted.get(s, [])) for s in slots])[:, None] + torch.arange(4)
+        y = verify_conv(x.flatten(0, 1), w, pages, None, torch.tensor(slots), pos.flatten()).view_as(x)
+        for i, s in enumerate(slots[:2]):
+            rows = [torch.zeros(16), torch.zeros(16), *accepted[s], *x[i]]
+            expected = x[i] + torch.stack(
+                [(torch.stack(rows[j : j + 3]) * w).sum(0) for j in range(len(rows) - 6, len(rows) - 2)]
+            )
+            torch.testing.assert_close(y[i], expected)
+            accepted[s].extend(x[i, : 1 + (step + i) % 4])
+    assert pages[0].eq(0).all()
+    assert base[3].equal(untouched[3])
+    assert base[:, :2].equal(untouched[:, :2])
+    assert base[:, 8:].equal(untouched[:, 8:])

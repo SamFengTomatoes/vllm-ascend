@@ -53,6 +53,10 @@ def get_spec_decode_method(method, vllm_config, device, runner):
         return AscendGemma4Proposer(vllm_config, device, runner)
     elif method in ("eagle", "eagle3", "mtp"):
         speculative_config = vllm_config.speculative_config
+        if method == "mtp" and vllm_config.model_config.hf_text_config.model_type == "openpangu_v2":
+            from vllm_ascend.spec_decode.openpangu_mtp import AscendOpenPanguMTPProposer
+
+            return AscendOpenPanguMTPProposer(vllm_config, device, runner)
         if speculative_config is not None and speculative_config.use_step3p5_mtp():
             return AscendStep3p5MTPProposer(vllm_config, device, runner)
         if method == "mtp" and is_multi_kv_cache_group_mtp(vllm_config):

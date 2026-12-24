@@ -74,9 +74,13 @@ def register_openpangu_mome(*, fuse_mhc: bool = False):
 
     @OpenPanguSlotConv.register_oot
     class AscendOpenPanguSlotConv(OpenPanguSlotConv):
-        def forward(self, op, x, pages, offsets, slots, flags):
+        def forward(self, op, x, pages, offsets, slots, flags, positions=None):
             if not hasattr(op, "_packed_weight"):
                 op.register_buffer("_packed_weight", pack_mome_weight(op.weight), persistent=False)
+            if positions is not None:
+                from vllm_ascend.ops.openpangu_paged import verify_conv
+
+                return verify_conv(x, op._packed_weight, pages, offsets, slots, positions)
             if offsets is None:
                 from vllm_ascend.ops.openpangu_paged import decode_conv
 

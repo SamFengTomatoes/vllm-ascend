@@ -62,6 +62,56 @@ def decode_conv(x, weight, pages, slots, flags):
     return x + filtered.to(x.dtype)
 
 
+def verify_conv(x, weight, pages, offsets, slots, positions):
+    """Retain two inputs plus all four verification rows in a circular page.
+
+    The next first position already accounts for rejection. Read only its two
+    predecessors, never the end of the previous proposal. Store the final six
+    distinct writes per request, even for variable-length prefill chunks.
+    """
+    if pages.size(1) != 6:
+        raise ValueError("MTP3 requires a six-row MoME page")
+    batch = slots.numel()
+    idx = slots.long()
+    prev = pages.index_select(0, idx)
+    order = torch.arange(6, device=x.device, dtype=torch.int32)
+    if offsets is None:
+        first = positions.reshape(batch, 4)[:, 0].int()
+    else:
+        starts, ends = offsets[:-1].long(), offsets[1:].long()
+        first = positions.index_select(0, starts).int()
+    valid = (slots > 0)[:, None, None]
+    # Rotate into chronological order relative to the next real position.
+    read = (first[:, None] + order) % 6
+    history = prev.gather(1, read.long().unsqueeze(-1).expand_as(prev))
+    history = torch.where(valid & ((first[:, None] + order >= 6).unsqueeze(-1)), history, 0)
+    if offsets is None:
+        window = torch.cat((history[:, -2:], x.view(batch, 4, -1)), dim=1)
+        filtered = window[:, :4].float() * weight[0].float()
+        filtered.addcmul_(window[:, 1:5].float(), weight[1].float())
+        filtered.addcmul_(window[:, 2:].float(), weight[2].float())
+        out = x + filtered.reshape_as(x).to(x.dtype)
+        length = 4
+    else:
+        # Keep the fused variable-length kernel on the prefill path.
+        from vllm_ascend.ops.openpangu_mome import openpangu_mome
+
+        state = x.new_zeros((batch + 1, 2, x.size(-1)))
+        state[1:].copy_(history[:, -2:])
+        local = torch.arange(1, batch + 1, dtype=slots.dtype, device=x.device)
+        out = openpangu_mome(x, weight, state, offsets, local, (first > 0).int())
+        length = (ends - starts).int()[:, None]
+        relative = length + order - 6
+        tail = x.index_select(0, (starts[:, None] + relative).clamp_min(0).reshape(-1)).view_as(prev)
+        old = history.gather(1, (relative % 6).long().unsqueeze(-1).expand_as(prev))
+        window = torch.where((relative >= 0).unsqueeze(-1), tail, old)
+    # Row p mod 6 belongs to absolute position p. Invalid rows share slot 0.
+    write = (order - (first[:, None] + length)) % 6
+    result = window.gather(1, write.long().unsqueeze(-1).expand_as(prev))
+    pages[idx] = torch.where(valid, result, 0)
+    return out
+
+
 def merge_sinks(query, rotary, latent_sink, rotary_sink, scale, result, maximum, total):
     # SFA supplies max and sum(exp(score - max)) for each token and head.
     # Merge the learned KV sinks using a joint softmax, including their values.
@@ -89,8 +139,9 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
         # Graph inputs are views of the runner's live buffers. Null rows use the
         # scheduler's reserved block 0 and do not alias any live request.
         slot = slot.clamp_min(0)
-        ends = torch.arange(1, len(x) + 1, device=x.device, dtype=torch.int32)
-        lens = positions.int() + 1
+        width = layer.decode_width
+        ends = torch.arange(width, len(x) + 1, width, device=x.device, dtype=torch.int32)
+        lens = (positions.view(-1, width)[:, -1].int() + 1).clamp_min(width).contiguous()
     else:
         ends = meta.query_start_loc[1:].int().contiguous()
         lens = meta.seq_lens_gpu[: len(ends)].int().contiguous()
