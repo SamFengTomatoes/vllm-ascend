@@ -86,3 +86,34 @@ def test_mtp3_rejection_reorder_and_reuse():
     assert base[3].equal(untouched[3])
     assert base[:, :2].equal(untouched[:, :2])
     assert base[:, 8:].equal(untouched[:, 8:])
+
+
+def test_fused_mtp_page_writes():
+    import pytest
+
+    if not torch.npu.is_available():
+        pytest.skip("requires an Ascend device")
+
+    from vllm_ascend.ops.openpangu_paged import verify_conv
+    from vllm_ascend.ops.triton.openpangu_mome import verify_window
+
+    torch.manual_seed(17)
+    channels = 512
+    pages = torch.randn(7, 65536, dtype=torch.bfloat16, device="npu")
+    original = pages.clone()
+    actual = pages[:, 2048 : 2048 + 6 * channels].view(7, 6, channels)
+    expected = actual.cpu()
+    weight = torch.randn(3, channels, dtype=pages.dtype)
+    w = weight.npu()
+    for i in range(5):
+        x = torch.randn(8, channels, dtype=pages.dtype)
+        slots = torch.tensor([3, 5] if i % 2 else [5, 3], dtype=torch.int32)
+        positions = (torch.tensor([i * (i + 1) // 2, 0])[:, None] + torch.arange(4)).flatten()
+        y = verify_window(x.npu(), w, actual, slots.npu(), positions.npu())
+        ref = verify_conv(x, weight, expected, None, slots, positions)
+        torch.testing.assert_close(y.cpu(), ref, atol=0.04, rtol=0.02)
+        for b, s in enumerate(slots):
+            ids = positions.view(2, 4)[b] % 6
+            assert torch.equal(actual[s.item()].cpu()[ids], expected[s][ids])
+    assert pages[:, :2048].equal(original[:, :2048])
+    assert pages[:, 2048 + 6 * channels :].equal(original[:, 2048 + 6 * channels :])

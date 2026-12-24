@@ -78,6 +78,10 @@ def register_openpangu_mome(*, fuse_mhc: bool = False):
             if not hasattr(op, "_packed_weight"):
                 op.register_buffer("_packed_weight", pack_mome_weight(op.weight), persistent=False)
             if positions is not None:
+                if offsets is None and x.dtype == torch.bfloat16:
+                    from vllm_ascend.ops.triton.openpangu_mome import verify_window
+
+                    return verify_window(x, op._packed_weight, pages, slots, positions)
                 from vllm_ascend.ops.openpangu_paged import verify_conv
 
                 return verify_conv(x, op._packed_weight, pages, offsets, slots, positions)
@@ -108,3 +112,10 @@ def register_openpangu_mome(*, fuse_mhc: bool = False):
                     self.norm_eps,
                     self.eps,
                 )
+
+        def expand(self, streams, output, post, mix):
+            if self.streams != 4 or streams.dtype != torch.bfloat16:
+                return super().expand(streams, output, post, mix)
+            return torch.ops._C_ascend.npu_hc_post(
+                output.unsqueeze(0), streams.contiguous().unsqueeze(0), post.unsqueeze(0), mix.unsqueeze(0)
+            ).squeeze(0)
