@@ -166,6 +166,7 @@ def test_load_model_retains_split_indexer_metadata_dependency():
     proposer._maybe_share_embeddings = MagicMock()
     proposer._maybe_share_topk_indices = MagicMock()
     proposer._maybe_share_lm_head = MagicMock()
+    proposer.use_cuda_graph = False
 
     target_name = "model.layers.0.self_attn.attn"
     draft_name = "model.layers.1.self_attn.attn"

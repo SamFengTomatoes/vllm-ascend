@@ -284,6 +284,7 @@ def test_load_model_reads_validated_draft_window_size():
     proposer._maybe_share_embeddings = MagicMock()
     proposer._maybe_share_topk_indices = MagicMock()
     proposer._maybe_share_lm_head = MagicMock()
+    proposer.use_cuda_graph = False
 
     draft_layer = MagicMock()
     draft_layer.get_kv_cache_spec.return_value = object()
@@ -342,6 +343,7 @@ def test_load_model_aligns_draft_after_sharing_before_precomputing_hidden_states
     proposer._maybe_share_embeddings = MagicMock(side_effect=lambda _: events.append("embeddings"))
     proposer._maybe_share_topk_indices = MagicMock(side_effect=lambda _: events.append("indices"))
     proposer._maybe_share_lm_head = MagicMock(side_effect=lambda _: events.append("lm_head"))
+    proposer._maybe_wrap_draft_graph = MagicMock(side_effect=lambda: events.append("graph"))
     draft_layer = MagicMock()
     draft_layer.get_kv_cache_spec.return_value = object()
     draft_layer.get_attn_backend.return_value.get_supported_kernel_block_sizes.return_value = [16]
@@ -359,7 +361,7 @@ def test_load_model_aligns_draft_after_sharing_before_precomputing_hidden_states
         proposer.load_model(MagicMock())
 
     should_process = method in ("dspark", "dflash") and has_post_process
-    expected = ["embeddings", "indices", "lm_head"]
+    expected = ["embeddings", "indices", "lm_head", "graph"]
     if should_process:
         expected.append("post_process")
     assert events == [*expected, "combine"]
@@ -635,3 +637,36 @@ def test_mla_dcp_draft_dummy_metadata_preserves_existing_layout(draft_index):
         assert getattr(common, key) is value
     for key, value in tensor_values.items():
         torch.testing.assert_close(getattr(common, key), value)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("mode", FULL_CUDAGRAPH_MODES + NON_FULL_CUDAGRAPH_MODES)
+def test_openpangu_draft_graph_preserves_independent_heads(enabled, mode):
+    from vllm_ascend.spec_decode.openpangu_mtp import AscendOpenPanguMTPProposer
+
+    proposer = AscendOpenPanguMTPProposer.__new__(AscendOpenPanguMTPProposer)
+    proposer.use_cuda_graph = enabled
+    proposer.use_eagle = True
+    proposer.enable_enpu = False
+    proposer.vllm_config = SimpleNamespace(compilation_config=SimpleNamespace(cudagraph_mode=mode))
+    proposer._runnable = proposer._run_merged_draft
+    heads = [object() for _ in range(3)]
+    layers = {i: SimpleNamespace(shared_head=SimpleNamespace(head=h)) for i, h in enumerate(heads)}
+    proposer.model = SimpleNamespace(model=SimpleNamespace(layers=layers))
+    with patch("vllm_ascend.spec_decode.llm_base_proposer.ACLGraphWrapper") as wrapper:
+        proposer._maybe_share_lm_head(SimpleNamespace(lm_head=object()))
+        wrapper.assert_not_called()
+        proposer._maybe_wrap_draft_graph()
+        if enabled and mode.has_full_cudagraphs():
+            wrapper.assert_called_once_with(
+                proposer._run_merged_draft,
+                proposer.vllm_config,
+                runtime_mode=CUDAGraphMode.FULL,
+                use_eagle=True,
+                enable_enpu=False,
+            )
+            assert proposer._runnable is wrapper.return_value
+        else:
+            wrapper.assert_not_called()
+            assert proposer._runnable == proposer._run_merged_draft
+    assert [layer.shared_head.head for layer in layers.values()] == heads

@@ -467,6 +467,7 @@ class AscendSpecDecodeBaseProposer(SpecDecodeBaseProposer):
         self._maybe_share_embeddings(target_language_model)
         self._maybe_share_topk_indices(target_language_model)
         self._maybe_share_lm_head(target_language_model)
+        self._maybe_wrap_draft_graph()
 
         # Align draft weights before precomputing draft hidden states.
         if self.method in ("dspark", "dflash") and hasattr(self.model, "post_process"):
@@ -635,7 +636,9 @@ class AscendSpecDecodeBaseProposer(SpecDecodeBaseProposer):
                     ):
                         layer_module.shared_head.head = target_lm_head
 
-        if self.vllm_config.compilation_config.cudagraph_mode.has_full_cudagraphs() and self.use_cuda_graph:
+    def _maybe_wrap_draft_graph(self) -> None:
+        # Predictors with independent output heads still replay the merged draft.
+        if self.use_cuda_graph and self.vllm_config.compilation_config.cudagraph_mode.has_full_cudagraphs():
             logger.info(
                 "[spec_decode/base] Wrapping draft model with ACLGraphWrapper:"
                 " runtime_mode=FULL, use_eagle=%s, enable_enpu=%s",
