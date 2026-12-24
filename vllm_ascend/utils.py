@@ -954,7 +954,8 @@ def register_ascend_customop(vllm_config: VllmConfig | None = None):
     if getattr(getattr(model, "hf_text_config", None), "model_type", None) == "openpangu_v2":
         from vllm_ascend.ops.openpangu_mome import register_openpangu_mome
 
-        register_openpangu_mome()
+        extra = vllm_config.additional_config or {}
+        register_openpangu_mome(fuse_mhc=extra.get("openpangu_fuse_mhc", False))
 
     for name, op_cls in REGISTERED_ASCEND_OPS.items():
         CustomOp.register_oot(_decorated_op_cls=op_cls, name=name)

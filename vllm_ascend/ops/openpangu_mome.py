@@ -69,7 +69,7 @@ def openpangu_mome(
     return x + filtered
 
 
-def register_openpangu_mome():
+def register_openpangu_mome(*, fuse_mhc: bool = False):
     from vllm.model_executor.models.openpangu_v2 import OpenPanguSlotConv
 
     @OpenPanguSlotConv.register_oot
@@ -78,3 +78,25 @@ def register_openpangu_mome():
             if not hasattr(op, "_packed_weight"):
                 op.register_buffer("_packed_weight", pack_mome_weight(op.weight), persistent=False)
             return openpangu_mome(x, op._packed_weight, pages, offsets, slots, flags)
+
+    if fuse_mhc:
+        from vllm.model_executor.models.openpangu_v2 import OpenPanguBlockMHC
+
+        @OpenPanguBlockMHC.register_oot
+        class AscendOpenPanguBlockMHC(OpenPanguBlockMHC):
+            def forward(self, streams):
+                if self.streams != 4 or streams.dtype != torch.bfloat16:
+                    return super().forward(streams)
+                # Fold per-channel RMS gamma into the projection once, after loading.
+                if not hasattr(self, "_hc_fn"):
+                    self.register_buffer("_hc_fn", self.phi.weight.float() * self.norm_gamma, persistent=False)
+                return torch.ops._C_ascend.npu_hc_pre_v2(
+                    streams.contiguous(),
+                    self._hc_fn,
+                    self.branch_alpha,
+                    self.branch_beta,
+                    self.streams,
+                    self.steps,
+                    self.norm_eps,
+                    self.eps,
+                )
