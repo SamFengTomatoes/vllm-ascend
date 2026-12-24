@@ -7,6 +7,12 @@ from math import prod
 import torch
 import torch_npu
 
+from vllm_ascend.ops.triton.openpangu_sink import can_fuse_sink_merge, fused_sink_merge
+
+# Set by register_paged_mla(); an additional-config switch turns the fused
+# decode path off without touching the model.
+_fuse_sink = True
+
 
 def cache_planes(raw, spec, num_blocks, page_tokens):
     """Use the same plane permutation in every group sharing a physical region.
@@ -228,20 +234,31 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
         attention_mode=2,
         return_softmax_lse=True,
     )
-    context = merge_sinks(
-        query,
-        qr,
-        sink,
-        sink_pe,
-        scale,
-        out,
-        maximum,
-        total,
-    )
-    return torch.bmm(context.transpose(0, 1), wv.transpose(1, 2)).transpose(0, 1).flatten(1).to(x.dtype)
+    return sink_projection(query, qr, sink, sink_pe, scale, out, maximum, total, wv, x.dtype)
 
 
-def register_paged_mla():
+def sink_projection(query, rotary, sink, sink_pe, scale, result, maximum, total, wv, out_dtype):
+    """Merge the learned sinks and apply the head-wise value projection.
+
+    Decode batches take two fused kernels instead of about fifteen small ops.
+    Larger batches keep the GEMM path, which is faster once there are enough
+    rows. Both compute the same FP32 expression; they differ only by
+    summation order before the final cast.
+    """
+    if _fuse_sink and can_fuse_sink_merge(query.shape[0]):
+        try:
+            return fused_sink_merge(query, rotary, sink, sink_pe, scale, result, maximum, total, wv, out_dtype)
+        except ValueError:
+            # Unexpected layout: keep the reference semantics.
+            pass
+    context = merge_sinks(query, rotary, sink, sink_pe, scale, result, maximum, total)
+    return torch.bmm(context.transpose(0, 1), wv.transpose(1, 2)).transpose(0, 1).flatten(1).to(out_dtype)
+
+
+def register_paged_mla(*, fuse_sink: bool = True):
+    global _fuse_sink
+    _fuse_sink = fuse_sink
+
     from vllm.model_executor.models.openpangu_v2 import OpenPanguPagedMLA
 
     @OpenPanguPagedMLA.register_oot
