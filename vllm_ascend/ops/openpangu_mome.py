@@ -29,9 +29,8 @@ def openpangu_mome(
     """
     if x.ndim != 2 or packed_weight.shape != (3, x.shape[1]):
         raise ValueError("Expected [tokens, channels] input and packed [3, channels] weight")
-    if state.ndim != 3 or state.shape[1:] != (2, x.shape[1]) or not state.is_contiguous():
-        # A contiguous temporary would discard writes to the caller's page.
-        raise ValueError("Expected contiguous MoME state [slots, 2, channels]")
+    if state.ndim != 3 or state.shape[1:] != (2, x.shape[1]):
+        raise ValueError("Expected MoME state [slots, 2, channels]")
     if state.dtype != x.dtype or packed_weight.dtype != x.dtype:
         raise ValueError("MoME input, weight and state must have the same dtype")
     batch = cache_indices.numel()
@@ -43,16 +42,28 @@ def openpangu_mome(
         raise ValueError("Nonempty MoME input requires request metadata")
     from fla_npu.ops.ascendc import causal_conv1d_fn
 
+    # Padded hybrid pages are strided. AscendC can silently materialize
+    # a contiguous temporary, losing mutations. Stage live slots only and
+    # keep the extra slot zero reserved for the backend's null block.
+    kernel_state = state
+    kernel_indices = cache_indices
+    if not state.is_contiguous():
+        kernel_state = state.new_empty((batch + 1, 2, x.shape[1]))
+        kernel_state[1:].copy_(state.index_select(0, cache_indices.long()))
+        kernel_indices = torch.arange(1, batch + 1, dtype=cache_indices.dtype, device=x.device)
+
     filtered = causal_conv1d_fn(
         x.contiguous(),
         packed_weight,
         None,
-        conv_states=state,
+        conv_states=kernel_state,
         query_start_loc=query_start_loc,
-        cache_indices=cache_indices,
+        cache_indices=kernel_indices,
         has_initial_state=has_initial_state,
         activation=None,
         pad_slot_id=-1,
         null_block_id=0,
     )
+    if kernel_state is not state:
+        state[cache_indices.long()] = kernel_state[1:]
     return x + filtered
