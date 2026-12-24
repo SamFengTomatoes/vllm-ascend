@@ -113,9 +113,9 @@ def register_openpangu_mome(*, fuse_mhc: bool = False):
                     self.eps,
                 )
 
-        def expand(self, streams, output, post, mix):
-            if self.streams != 4 or streams.dtype != torch.bfloat16:
-                return super().expand(streams, output, post, mix)
-            return torch.ops._C_ascend.npu_hc_post(
-                output.unsqueeze(0), streams.contiguous().unsqueeze(0), post.unsqueeze(0), mix.unsqueeze(0)
-            ).squeeze(0)
+            def expand(self, streams, output, post, mix):
+                if self.streams != 4 or streams.dtype != torch.bfloat16:
+                    return super().expand(streams, output, post, mix)
+                return torch.ops._C_ascend.npu_hc_post(
+                    output.unsqueeze(0), streams.contiguous().unsqueeze(0), post.unsqueeze(0), mix.unsqueeze(0)
+                ).squeeze(0)

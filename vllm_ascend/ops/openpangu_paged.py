@@ -73,7 +73,18 @@ def verify_conv(x, weight, pages, offsets, slots, positions):
         raise ValueError("MTP3 requires a six-row MoME page")
     batch = slots.numel()
     idx = slots.long()
-    prev = pages.index_select(0, idx)
+    # Advanced indexing on strided NPU views may materialize every state
+    # page. Pack just the current batch with the existing KDA copy kernel.
+    pack_active = offsets is not None and pages.device.type == "npu"
+    if pack_active:
+        from vllm_ascend.ops.triton.kda.conv_state import copy_conv_state
+
+        packed = x.new_empty((batch + 1, 6, x.size(-1)))
+        local_slots = torch.empty_like(slots)
+        copy_conv_state(pages, packed, slots, offsets, local_slots, write_back=False)
+        prev = packed[:batch]
+    else:
+        prev = pages.index_select(0, idx)
     order = torch.arange(6, device=x.device, dtype=torch.int32)
     if offsets is None:
         first = positions.reshape(batch, 4)[:, 0].int()
@@ -108,7 +119,12 @@ def verify_conv(x, weight, pages, offsets, slots, positions):
     # Row p mod 6 belongs to absolute position p. Invalid rows share slot 0.
     write = (order - (first[:, None] + length)) % 6
     result = window.gather(1, write.long().unsqueeze(-1).expand_as(prev))
-    pages[idx] = torch.where(valid, result, 0)
+    result = torch.where(valid, result, 0)
+    if pack_active:
+        prev.copy_(result)
+        copy_conv_state(pages, packed, slots, offsets, local_slots, write_back=True)
+    else:
+        pages[idx] = result
     return out
 
 

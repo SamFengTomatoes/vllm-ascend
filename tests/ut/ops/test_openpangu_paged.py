@@ -115,3 +115,35 @@ def test_fused_mtp_page_writes():
         assert torch.equal(actual.cpu(), expected), f"page mismatch at iteration {i}"
     assert pages[:, :2048].equal(original[:, :2048])
     assert pages[:, 2048 + 6 * channels :].equal(original[:, 2048 + 6 * channels :])
+
+
+def test_mhc_backend_includes_post(monkeypatch):
+    from types import SimpleNamespace
+
+    from vllm.model_executor.models.openpangu_v2 import OpenPanguBlockMHC, OpenPanguSlotConv
+
+    from vllm_ascend.ops.openpangu_mome import register_openpangu_mome
+
+    registered = {}
+
+    def capture(cls):
+        registered[cls.__name__] = cls
+        return cls
+
+    monkeypatch.setattr(OpenPanguBlockMHC, "register_oot", capture)
+    monkeypatch.setattr(OpenPanguSlotConv, "register_oot", capture)
+    register_openpangu_mome(fuse_mhc=True)
+    cls = registered["AscendOpenPanguBlockMHC"]
+    assert "expand" in vars(cls)
+    streams = torch.randn(4, 1, 16, dtype=torch.bfloat16).expand(-1, 4, -1)
+    output = torch.randn(4, 16, dtype=torch.bfloat16)
+    post = torch.randn(4, 4)
+    mix = torch.randn(4, 4, 4)
+
+    def op(y, x, p, m):
+        assert x.is_contiguous()
+        return OpenPanguBlockMHC.expand(x, y, p, m)
+
+    monkeypatch.setattr(torch.ops._C_ascend, "npu_hc_post", op, raising=False)
+    got = cls.expand(SimpleNamespace(streams=4), streams, output, post, mix)
+    torch.testing.assert_close(got, OpenPanguBlockMHC.expand(streams, output, post, mix))
