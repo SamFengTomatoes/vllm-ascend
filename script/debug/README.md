@@ -20,7 +20,7 @@ bench_pilot.sh 默认 8 条 64 输入、8 输出。容器内 PILOT_INPUT 可选 
 
 - probe_api.py 检查首 token 和重复请求，可选 --cross-page。probe_chat.py 验证两轮流式问答。probe_context.py --total 8192 检查检索，可改为 131072。
 - probe_mtp.py 检查多种批次和投机计数。check_mtp_prefix.py 对照逐前缀重算。check_repeat.py --only-api 只查接口，逐层对照需要新启 PROFILE=trace 并使用 trace_flash.py。
-- 宿主机执行 read_bs8_window.py 或 decode_windows.py，参数为一次 bench 目录。audit_bs8_timing.py 用于成功的 16 或 64 条双 8192 长测。decode_graph_counts.py 接收服务日志和可选 --begin、--end 行号。
+- 宿主机执行 read_bs8_window.py 或 decode_windows.py，参数为一次 bench 目录。audit_bs8_timing.py 用于成功的 16 或 64 条双 8192 长测。decode_graph_counts.py 仅用于历史开启 --cudagraph-metrics 的日志，可传 --begin、--end 行号。本分支启动器已注释图分发统计。
 - run_bs8_full.sh 需要显式指定 16 或 64，verify_and_run64.sh 需要 --full-acceptance。这两个宿主机入口仅用于另行安排的长测。64 条用例需预先生成 logs/requests64.jsonl。
 
 ## 2. 复现 8K Profiling
@@ -121,7 +121,7 @@ bash "$s" health && "${run[@]}" python3 -u "$d/probe_prefix.py" --port "$PORT" -
 bash "$s" stop
 ```
 
-每组固定 8 请求、每条 8 个输出，完整请求响应逐条保存，拒绝覆盖已有文件。先过 127、128、129 边界，再预填共享 2048 token 的 A，双请求并发分叉 A/B，复读 A，最后一条 2174 输入跨 2176 边界。预期短输入和整块 128 无命中，四条长复用请求各命中 2048，检查实际命中数及每条输出 ID 与关闭缓存对照一致。出现偏差先保留两组原文、首个差异位置、调度分块和投机接受日志，另用 PROFILE=graph 缩小范围。检查主干与草稿回放日志、缓存容量和有无抢占。TP=2 时为每个 DP 引擎分别指定 --rank 0 或 --rank 1，两组使用同一个 rank，使用不同的输出文件。此用例不测吞吐或 128K 容量。
+每组固定 8 请求、每条 8 个输出，完整请求响应逐条保存，拒绝覆盖已有文件。先过 127、128、129 边界，再预填共享 2048 token 的 A，双请求并发分叉 A/B，复读 A，最后一条 2174 输入跨 2176 边界。预期短输入和整块 128 无命中，四条长复用请求各命中 2048，检查实际命中数及每条输出 ID 与关闭缓存对照一致。出现偏差先保留两组原文、首个差异位置、调度分块和投机接受日志，另用 PROFILE=graph 缩小范围。检查缓存容量和有无抢占，另用设备 trace 核对主干与草稿回放。TP=2 时为每个 DP 引擎分别指定 --rank 0 或 --rank 1，两组使用同一个 rank，使用不同的输出文件。此用例不测吞吐或 128K 容量。
 
 ## novels
 
@@ -173,14 +173,14 @@ export EXPERIMENT_NOTE='TP4EP4 基线，关闭前缀缓存'
 bash src/vllm-ascend/script/debug/run_8k.sh dev /project/logs/novels-8k.TOCvPj/prepared
 ```
 
-每个运行目录对应一行。运行编号、UTC 时间、均值、分位数、吞吐、投机接受率、尾段循环、缓存、并行布局、预算、图模式、数据校验值和运行版本来自原始文件。融合开关取自服务参数，推理版本取第三个提交，压测版本取第二个。确认实际内核请查看对应服务日志。每轮独立保留完整命令和原始日志路径。更新带文件锁，重复导入相同记录不会增加行数，已完成结果的关键字段冲突时拒绝覆盖。FAIL 表示延迟未达标，REVIEW 需复核，提前失败或数据不完整保留为 INCOMPLETE 或 INVALID。强制断电或 SIGKILL 后可手动补录。
+每个运行目录对应一行。运行编号、UTC 时间、均值、分位数、吞吐、投机接受率、尾段循环、缓存、并行布局、预算、图模式、数据校验值和运行版本来自原始文件。融合开关取自服务参数，推理版本取第三个提交，压测版本取第二个。确认实际内核请查看独立的设备 trace。每轮独立保留完整命令和原始日志路径。更新带文件锁，重复导入相同记录不会增加行数，已完成结果的关键字段冲突时拒绝覆盖。FAIL 表示延迟未达标，REVIEW 需复核，提前失败或数据不完整保留为 INCOMPLETE 或 INVALID。强制断电或 SIGKILL 后可手动补录。
 
 ```bash
 cd /project
 python3 src/vllm-ascend/script/debug/record_8k.py logs/novel-dev.*
 ```
 
-手动导入只读原始目录，可指定多个目标或用 --dest 另选历史目录。只导入已结束的测量。可选 experiment.txt、devices.txt、sink_paths.txt 和 engine_times.txt 分别记录备注、实际卡号、融合路径和引擎分段。不直接修改自动生成的表格。
+手动导入只读原始目录，可指定多个目标或用 --dest 另选历史目录。只导入已结束的测量。可选 experiment.txt、devices.txt、sink_paths.txt 和 engine_times.txt 分别记录备注、实际卡号、历史版本的融合路径和引擎分段。不直接修改自动生成的表格。
 
 ## 逐块状态与 KV 写入
 

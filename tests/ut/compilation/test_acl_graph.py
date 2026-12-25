@@ -456,6 +456,7 @@ class TestACLGraphWrapper(TestBase):
         # Set up the compilation counter mock
         mock_compilation_counter.num_cudagraph_captured = 0
 
+        self.mock_vllm_config.additional_config = {"openpangu_paged_mla": True}
         wrapper = ACLGraphWrapper(
             runnable=self.mock_runnable,
             vllm_config=self.mock_vllm_config,
@@ -479,7 +480,9 @@ class TestACLGraphWrapper(TestBase):
         mock_npu_graph.reset_mock()
 
         # Second call should replay the graph
-        second_result = wrapper(test_tensor, "arg2")
+        with patch("vllm_ascend.compilation.acl_graph.logger.info_once") as notice:
+            second_result = wrapper(test_tensor, "arg2")
+            notice.assert_not_called()
 
         # Verify runnable was called only during capture (not during replay)
         self.mock_runnable.assert_not_called()

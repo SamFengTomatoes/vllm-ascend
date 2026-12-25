@@ -111,6 +111,9 @@ class ACLGraphWrapper:
         self.enable_super_kernel = get_ascend_config().ascend_compilation_config.enable_super_kernel
 
         self.first_run_finished = False
+        # Keep the stock notice for other models, off the OpenPangu replay path.
+        extra = getattr(vllm_config, "additional_config", None)
+        self._log_replay = not (isinstance(extra, dict) and extra.get("openpangu_paged_mla"))
         self.is_debugging_mode = envs.VLLM_LOGGING_LEVEL == "DEBUG"
         self._runnable_str = str(runnable) if self.is_debugging_mode else None
 
@@ -298,7 +301,8 @@ class ACLGraphWrapper:
             self._updatable_graph_replay(forward_context, entry.aclgraph)
         else:
             entry.aclgraph.replay()
-        logger.info_once("ACL graph replay is active (logged once).")
+        if self._log_replay:
+            logger.info_once("ACL graph replay is active (logged once).")
         return entry.output
 
     def _updatable_graph_replay(

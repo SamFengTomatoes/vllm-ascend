@@ -57,7 +57,9 @@ case "$profile" in
         fi
         if [[ $profile == mtp ]]; then
             draft=3
-            extras+=(--cudagraph-metrics --block-size 128)
+            extras+=(--block-size 128)
+            # Diagnostic runs only. Per-step graph statistics add host work.
+            # extras+=(--cudagraph-metrics)
             extras+=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":$draft}")
         fi
         width=$((1 + draft))

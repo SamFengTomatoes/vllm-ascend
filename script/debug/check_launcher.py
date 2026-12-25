@@ -52,6 +52,11 @@ def main():
             "cudagraph_capture_sizes": [4, 8, 16, 32],
         }
         assert "--profiler-config" not in a
+        assert "--cudagraph-metrics" not in a
+        assert json.loads(arg(a, "--additional-config"))["openpangu_pack_block_tables"]
+        base = argv(TP=tp, PACK_BLOCK_TABLES="0")
+        assert not json.loads(arg(base, "--additional-config")).get("openpangu_pack_block_tables")
+        assert "--cudagraph-metrics" not in base
         warm = argv(TP=tp, PREFIX_CACHING="1")
         assert warm.count("--enable-prefix-caching") == 1
         assert "--no-enable-prefix-caching" not in warm
@@ -68,11 +73,16 @@ def main():
             )
             assert combo.count("--async-scheduling") == 1 and "--no-async-scheduling" not in combo
             extra = json.loads(arg(combo, "--additional-config"))
+            assert not extra.get("openpangu_pack_block_tables")
+            assert "--cudagraph-metrics" not in combo
             assert extra["openpangu_fuse_sink"] and extra["openpangu_kv_store"] == mode
             assert arg(combo, "--compilation-config") == arg(a, "--compilation-config")
             assert arg(combo, "--mamba-cache-mode") == "all"
         b = argv(profiler=True, TP=tp)
         assert b[:-2] == a
+        stacked = argv(profiler=True, TP=tp, PROFILE_STACK="1")
+        assert stacked[:-2] == a
+        assert json.loads(arg(stacked, "--profiler-config"))["torch_profiler_with_stack"]
         assert json.loads(arg(b, "--profiler-config"))["max_iterations"] == 3
     for mode in ("paired", "legacy"):
         assert json.loads(arg(argv(KV_STORE=mode), "--additional-config"))["openpangu_kv_store"] == mode
@@ -96,6 +106,8 @@ def main():
         {"PREFIX_CACHING": "1", "MOME_MODE": "wrong"},
         {"PROFILE": "reference", "PREFIX_CACHING": "1"},
         {"NPUPROFILE": "2"},
+        {"PACK_BLOCK_TABLES": "2"},
+        {"PROFILE_STACK": "1"},
         {"PROFILE": "bad"},
         {"PORT": "65536"},
     ):

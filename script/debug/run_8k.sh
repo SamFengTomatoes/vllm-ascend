@@ -52,7 +52,6 @@ if grep -q 'openpangu_fuse_sink.*true' "$out/launch"; then
     src=$(readlink -f runtime/vllm_ascend/ops/openpangu_paged.py)
     [[ "$src" == /project/src/vllm-ascend/vllm_ascend/ops/openpangu_paged.py ]]
     git -C "$(dirname "$src")" rev-parse HEAD >> "$out/versions"
-    grep -F 'OpenPangu sink path=' "logs/openpangu-$port.log" > "$out/sink_paths.txt" || true
 fi
 vllm --version >> "$out/versions" 2>&1
 sha256sum "$p" "$dir/run_8k.sh" "$data"/{manifest.json,requests.jsonl,warmup.json} > "$out/checksums"

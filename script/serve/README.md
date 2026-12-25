@@ -25,7 +25,7 @@ bash "$launcher" health && docker exec "$CONTAINER" curl -fsS \
   -d '{"model":"openpangu-flash","prompt":[148899,33949,4223,5744],"add_special_tokens":false,"temperature":0,"max_tokens":8}'
 ```
 
-start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预期输出 openpangu-flash ready。生成应返回 HTTP 200 和 choices。首个多 token 请求之后核查本次启动日志中的 Chunked prefill、FULL_DECODE_ONLY、Graph capturing finished 和 ACL graph replay is active。固定归约，异步调度默认关闭。前缀缓存默认关闭。
+start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预期输出 openpangu-flash ready。生成应返回 HTTP 200 和 choices。首个多 token 请求之后核查本次启动日志中的 Chunked prefill、FULL_DECODE_ONLY、Graph capturing finished。默认关闭图分发统计和 OpenPangu 回放通知。建图成功只证明捕获完成，实际回放需另看设备 trace。固定归约，异步调度默认关闭。前缀缓存默认关闭。
 
 | 参数 | 默认值与范围 |
 |---|---|
@@ -38,7 +38,7 @@ start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预�
 | TP | 4 或 2，DP 自动取 4/TP，EP4 |
 | MOME_MODE | align 默认保留调度步尾状态。PREFIX_CACHING=1 MOME_MODE=all 使用逐块快照，必须同步 vLLM 项目分支，核对日志中块长 128、容量和实际命中 |
 | ASYNC_SCHEDULING | 0 同步（默认），1 显式请求异步调度，检查引擎日志确认 |
-| SINK_FUSION | 0 关闭（默认），1 使用同一工作树中的 MTP Decode Sink 融合，检查日志中的 sink path=fused 及形状 |
+| SINK_FUSION | 0 关闭（默认），1 使用同一工作树中的 MTP Decode Sink 融合，实际路径在单独采集的设备 trace 中核验 |
 | KV_STORE | paired 对真实预填同时写 latent 和 RoPE，legacy 使用逐平面写入。图回放始终使用旧路径 |
 | BATCH_TOKENS | mtp 和 graph 双拓扑默认 4096，可传 2048 或 512。其余配置传 512。reference、trace 实际使用 256、2 个请求，其他模式最多 8 个请求 |
 | MAX_LEN | 131072，单请求输入输出合计上限，可设 256 至 131072 |
@@ -62,10 +62,10 @@ bash "$launcher" stop
 
 ## TP4 组合实验
 
-沿用上面的项目、容器和卡号。在 start 前设置以下参数，先运行 config 核对。日志中应分别出现 OpenPangu prefill KV store=paired、OpenPangu sink path=fused 和异步调度已启用的信息。冷算和复用差异仍需核查。
+沿用上面的项目、容器和卡号。在 start 前设置以下参数，先运行 config 核对。启动参数应包含 paired、sink 和同步调度。成功路径不再打印调测日志，独立采集时检查 ScatterPaKvCache 和两个 sink 核。冷算和复用差异仍需核查。
 
 ```bash
-export PROFILE=mtp TP=4 SINK_FUSION=1 ASYNC_SCHEDULING=1 KV_STORE=paired
+export PROFILE=mtp TP=4 SINK_FUSION=1 ASYNC_SCHEDULING=0 KV_STORE=paired PACK_BLOCK_TABLES=1
 export PREFIX_CACHING=1 MOME_MODE=all BATCH_TOKENS=4096
 bash src/vllm-ascend/script/serve/openpangu.sh config
 ```

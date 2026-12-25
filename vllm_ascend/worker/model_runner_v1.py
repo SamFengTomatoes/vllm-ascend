@@ -6194,7 +6194,8 @@ class NPUModelRunner(GPUModelRunner):
                 max_num_blocks_per_req=max_num_blocks,
                 kv_cache_groups=kv_cache_config.kv_cache_groups,
                 pack_block_tables=(
-                    (self.vllm_config.additional_config or {}).get("openpangu_pack_block_tables", False)
+                    isinstance(getattr(self.vllm_config, "additional_config", None), dict)
+                    and self.vllm_config.additional_config.get("openpangu_pack_block_tables", False)
                     and not self.use_async_scheduling
                     and getattr(self.model_config.hf_text_config, "model_type", None) == "openpangu_v2"
                 ),
