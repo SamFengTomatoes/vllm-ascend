@@ -7,7 +7,7 @@ from math import prod
 
 import torch
 import torch_npu
-from vllm.logger import init_logger
+from vllm.logger import logger
 
 from vllm_ascend.ops.triton.openpangu_sink import can_fuse_sink_merge, fused_sink_merge
 
@@ -265,7 +265,7 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fus
 @lru_cache(maxsize=32)
 def _log_sink_path(tokens, heads, path):
     # Python runs during graph construction. A replay launches no logging ops.
-    init_logger(__name__).info("OpenPangu sink path=%s tokens=%d heads=%d", path, tokens, heads)
+    logger.info("OpenPangu sink path=%s tokens=%d heads=%d", path, tokens, heads)
 
 
 def sink_projection(query, rotary, sink, sink_pe, scale, result, maximum, total, wv, out_dtype, *, fuse=False):
