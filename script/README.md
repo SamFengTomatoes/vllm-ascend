@@ -7,6 +7,7 @@
 | serve/openpangu.sh | 宿主机 | 打印配置、启动、检查、停止和重启 |
 | debug/serve_probe.sh | 宿主机 | 使用同一启动器，额外打开 torch_npu profiler |
 | debug/check_launcher.py | 本地或宿主机 | 不访问设备，核对双拓扑、整图尺寸、参数与错误处理 |
+| [debug/run_8k.sh](debug/README.md#novels) | 容器 | 中文小说续写，BS8 8192/8192 开发 16 条、正式 64 条，逐条落盘 |
 | [debug/](debug/README.md) | 见说明 | 生成质量、MTP、分块预填、短测、采集、离线对比和单算子验证 |
 
 在仓库根目录运行下列命令查看实际传给 vLLM 的参数。它们不会启动服务。

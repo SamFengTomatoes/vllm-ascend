@@ -4,6 +4,8 @@
 
 ## 1. 生成质量与压测
 
+性能验收使用 [真实续写 8K/8K](#novels)。bench_pilot.sh 和 run_bs8_full.sh 仅供历史合成负载复现。
+
 正式服务健康后执行。开发单批 8 条，需观察补位时显式改为 16 条短请求。probe_natural.py 逐条落盘问题、答案、token ID 和结束原因，末行给出本轮接受与草稿 token 数。随机输入、贪心和忽略 EOS 容易出现循环，不能用合成接受率代表自然对话。
 
 ```bash
@@ -116,3 +118,29 @@ bash "$s" stop
 ```
 
 每组固定 8 请求、每条 8 个输出，完整请求响应逐条保存，拒绝覆盖已有文件。先过 127、128、129 边界，再预填共享 2048 token 的 A，双请求并发分叉 A/B，复读 A，最后一条 2174 输入跨 2176 边界。预期短输入和整块 128 无命中，四条长复用请求各命中 2048，检查实际命中数及每条输出 ID 与关闭缓存对照一致。出现偏差先保留两组原文、首个差异位置、调度分块和投机接受日志，另用 PROFILE=graph 缩小范围。检查主干与草稿回放日志、缓存容量和有无抢占。TP=2 时为每个 DP 引擎分别指定 --rank 0 或 --rank 1，两组使用同一个 rank，使用不同的输出文件。此用例不测吞吐或 128K 容量。
+
+## novels
+
+开发性能验收与正式验收均要求 BS8 持续补位，每条 8192 输入、8192 输出，平均 TTFT ≤ 1500 ms、TPOT ≤ 14 ms。开发 16 请求，正式 64 请求。服务由 [启动器](../serve/README.md) 单独启动，先确认无其他流量、图回放正常。前缀缓存允许开启，A/B 用同一份输入和开关，分别重启服务，防止第二轮直接复用第一轮的 KV。记录实际命中率。长续写是固定输出压力测试，忽略 EOS。自然停止与回答质量另验。
+
+在项目容器 /project 中执行。先准备语料，预处理不启动推理。已准备好的数据目录可重复使用，脚本拒绝覆盖。
+
+```bash
+cd /project
+raw=$(mktemp -d /project/logs/novels-8k.XXXXXX)
+for id in 24264 23962; do
+    curl -fsSL --retry 2 "https://www.gutenberg.org/cache/epub/$id/pg$id.txt" -o "$raw/pg$id.full"
+done
+runner=/project/src/vllm-ascend/script/debug/run_8k.sh
+bash "$runner" prepare "$raw"
+# 服务就绪后单独选择一种规模
+bash "$runner" dev "$raw/prepared"
+# 正式验收时另行执行
+# bash "$runner" formal "$raw/prepared"
+```
+
+语料来自 Project Gutenberg 的[紅樓夢](https://www.gutenberg.org/ebooks/24264)和[西遊記](https://www.gutenberg.org/ebooks/23962)，各 32 段。原文版本和部署 tokenizer 按 SHA256 锁定，如源文件已更新请使用已校验的缓存。去除头尾信息，从第一回开始各分 33 个不重叠区间。固定种子 20261225 打散并交替取样，预留独立预热片段。按模型聊天模板渲染一次，按字符边界裁剪并重新分词。校验每条长度及首 128 个 token 去重。预热独立 8192 输入、8 输出，不进入计时窗口。
+
+使用 vLLM 0.30.0 官方 vllm bench serve Python CLI，custom 数据集，关闭打乱和重复采样，request-rate inf、max-concurrency 8。只在官方 openai 请求完成后额外记录响应，不改变请求发送、限流和计时。每轮 logs/novel-{dev,formal}.* 独立目录保存启动命令、版本、校验值、预热、命令、输入清单、原始指标和窗口采样。responses.jsonl 逐条保存生成原文、实际长度、错误及时间，中止时已完成的请求可查。pilot.json 含完整统计，summary.json 含 TTFT、TPOT 均值和 P95/P99、逐次补位间隔、吞吐、命中、抢占和重复尾段。核对 window 中运行和等待序列，分析填充、持续补位和排空，客户端并发不等于引擎批大小。
+
+实际长度、错误、并发、输出原文或计数不一致均不能通过。两项均值都达标才满足性能阈值。重复尾段需复查，不能据此认定自然场景投机收益。异常或未达标返回非零。16 条通过仅代表开发结果，正式报告使用 64 条。不要用较短输入、缩短输出、合成重复提示或 profiler 数据代替验收。
