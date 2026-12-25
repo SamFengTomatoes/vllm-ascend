@@ -121,3 +121,19 @@ def test_mtp_multi_engine_and_text():
     assert mtp.duplicate_32("故事" * 2000) > 0.99
     assert mtp.duplicate_32("短句") is None
     assert mtp.duplicate_32("".join(map(chr, range(2000)))) == 0
+
+
+@pytest.mark.parametrize(
+    "stage,valid,met,verdict",
+    [
+        ("development", True, True, "PASS"),
+        ("development", True, False, "FAIL"),
+        ("development", False, True, "INVALID"),
+        ("formal", True, True, "REVIEW"),
+    ],
+)
+def test_tail_loop_reporting(stage, valid, met, verdict):
+    report = dict(stage=stage, counters_match=valid, thresholds_met=met, repeated_tail_samples=["story"])
+    bench.classify(report)
+    assert report["quality_note"] == "TAIL_LOOP"
+    assert report["verdict"] == verdict

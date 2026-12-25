@@ -311,6 +311,19 @@ def summarize(d, responses, n):
     )
 
 
+def classify(result):
+    """Forced-length performance is separate from natural stopping quality."""
+    result["quality_note"] = "TAIL_LOOP" if result["repeated_tail_samples"] else "NOT_EVALUATED"
+    if not result["counters_match"]:
+        result["verdict"] = "INVALID"
+    elif not result["thresholds_met"]:
+        result["verdict"] = "FAIL"
+    elif result["stage"] == "formal" and result["repeated_tail_samples"]:
+        result["verdict"] = "REVIEW"
+    else:
+        result["verdict"] = "PASS"
+
+
 def audit(dest, n):
     d = json.loads((dest / "pilot.json").read_text())
     result = summarize(d, lines(dest / "responses.jsonl"), n)
@@ -331,15 +344,7 @@ def audit(dest, n):
     result["monitor_gaps"] = window.count("missing")
     valid = bool(samples) and result["server_peak_running"] > 0 and result["server_tokens"] == [n * LENGTH] * 2
     result["counters_match"] = valid
-    result["verdict"] = (
-        "INVALID"
-        if not valid
-        else "FAIL"
-        if not result["thresholds_met"]
-        else "REVIEW"
-        if result["repeated_tail_samples"]
-        else "PASS"
-    )
+    classify(result)
     save(dest / "summary.json", result)
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["verdict"] == "PASS" else 1
