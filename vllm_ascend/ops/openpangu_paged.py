@@ -7,6 +7,7 @@ from math import prod
 
 import torch
 import torch_npu
+from vllm.logger import init_logger
 
 from vllm_ascend.ops.triton.openpangu_sink import can_fuse_sink_merge, fused_sink_merge
 
@@ -261,6 +262,12 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fus
     )
 
 
+@lru_cache(maxsize=32)
+def _log_sink_path(tokens, heads, path):
+    # Python runs during graph construction. A replay launches no logging ops.
+    init_logger(__name__).info("OpenPangu sink path=%s tokens=%d heads=%d", path, tokens, heads)
+
+
 def sink_projection(query, rotary, sink, sink_pe, scale, result, maximum, total, wv, out_dtype, *, fuse=False):
     """Merge the learned sinks and apply the head-wise value projection.
 
@@ -271,10 +278,13 @@ def sink_projection(query, rotary, sink, sink_pe, scale, result, maximum, total,
     """
     if fuse and can_fuse_sink_merge(query.shape[0]):
         try:
-            return fused_sink_merge(query, rotary, sink, sink_pe, scale, result, maximum, total, wv, out_dtype)
+            projected = fused_sink_merge(query, rotary, sink, sink_pe, scale, result, maximum, total, wv, out_dtype)
         except ValueError:
             # Unexpected layout: keep the reference semantics.
-            pass
+            _log_sink_path(query.shape[0], query.shape[1], "fallback")
+        else:
+            _log_sink_path(query.shape[0], query.shape[1], "fused")
+            return projected
     context = merge_sinks(query, rotary, sink, sink_pe, scale, result, maximum, total)
     return torch.bmm(context.transpose(0, 1), wv.transpose(1, 2)).transpose(0, 1).flatten(1).to(out_dtype)
 
