@@ -74,9 +74,13 @@ def register_openpangu_mome(*, fuse_mhc: bool = False):
 
     @OpenPanguSlotConv.register_oot
     class AscendOpenPanguSlotConv(OpenPanguSlotConv):
-        def forward(self, op, x, pages, offsets, slots, flags, positions=None):
+        def forward(self, op, x, pages, offsets, slots, flags, positions=None, block_size=None):
             if not hasattr(op, "_packed_weight"):
                 op.register_buffer("_packed_weight", pack_mome_weight(op.weight), persistent=False)
+            if block_size is not None:
+                from vllm_ascend.ops.triton.openpangu_mome import checkpoint_window
+
+                return checkpoint_window(x, op._packed_weight, pages, offsets, slots, positions, flags, block_size)
             if positions is not None:
                 if offsets is None and x.dtype == torch.bfloat16:
                     from vllm_ascend.ops.triton.openpangu_mome import verify_window

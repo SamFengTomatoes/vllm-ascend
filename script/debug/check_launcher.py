@@ -59,6 +59,9 @@ def main():
         assert arg(warm, "--mamba-cache-mode") == "align"
         assert arg(warm, "--compilation-config") == arg(a, "--compilation-config")
         assert arg(warm, "--gpu-memory-utilization") == "0.85"
+        full = argv(TP=tp, PREFIX_CACHING="1", MOME_MODE="all")
+        assert arg(full, "--mamba-cache-mode") == "all"
+        assert arg(full, "--mamba-block-size") == arg(full, "--block-size") == "128"
         b = argv(profiler=True, TP=tp)
         assert b[:-2] == a
         assert json.loads(arg(b, "--profiler-config"))["max_iterations"] == 3
@@ -77,6 +80,8 @@ def main():
         {"KV_STORE": "bad"},
         {"TP": "3"},
         {"PREFIX_CACHING": "yes"},
+        {"MOME_MODE": "all"},
+        {"PREFIX_CACHING": "1", "MOME_MODE": "wrong"},
         {"PROFILE": "reference", "PREFIX_CACHING": "1"},
         {"NPUPROFILE": "2"},
         {"PROFILE": "bad"},

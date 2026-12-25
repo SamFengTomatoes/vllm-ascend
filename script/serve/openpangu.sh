@@ -14,10 +14,14 @@ budget=512
 if [[ $profile == mtp || $profile == graph ]]; then budget=4096; fi
 batch_tokens=${BATCH_TOKENS:-$budget}
 prefix_caching=${PREFIX_CACHING:-0}
+mome_mode=${MOME_MODE:-align}
+[[ $mome_mode == align || $mome_mode == all ]] || exit 2
+[[ $mome_mode != all || $prefix_caching == 1 ]] || exit 2
 prefix_args=(--no-enable-prefix-caching)
 if [[ "$prefix_caching" == 1 ]]; then
     [[ "$profile" == mtp || "$profile" == graph ]] || exit 2
-    prefix_args=(--enable-prefix-caching --mamba-cache-mode align --enable-prompt-tokens-details)
+    prefix_args=(--enable-prefix-caching --mamba-cache-mode "$mome_mode" --enable-prompt-tokens-details)
+    if [[ $mome_mode == all ]]; then prefix_args+=(--mamba-block-size 128); fi
 elif [[ "$prefix_caching" != 0 ]]; then
     exit 2
 fi

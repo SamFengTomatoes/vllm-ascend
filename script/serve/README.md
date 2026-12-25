@@ -34,8 +34,9 @@ start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预�
 | CARDS | 4,5,6,7。四个独立物理编号，必须与实际设备节点一致 |
 | MODEL | /project/weights/openPangu-2.0-Flash-W4A8-ssz，可切换为 /project/weights 下的已验证同格式目录 |
 | PROFILE | mtp 为三层草稿、128 token 页、FULL_DECODE_ONLY。graph 为无投机解码图。hc 为融合 mHC 的 eager 对照。reference 为 eager 参考。trace 额外启用逐层调试钩子 |
-| PREFIX_CACHING | 0 默认关闭，1 仅用于 graph 或 mtp 的 align 实验。显式返回 prompt_tokens_details.cached_tokens。要求两个项目分支同步至包含环形页复制支持的版本，禁止混用旧版后端。见[短测](../debug/README.md#align) |
+| PREFIX_CACHING | 0 默认关闭，1 仅用于 graph 或 mtp 的前缀实验。显式返回 prompt_tokens_details.cached_tokens。要求两个项目分支同步至包含环形页复制支持的版本，禁止混用旧版后端。见[短测](../debug/README.md#align) |
 | TP | 4 或 2，DP 自动取 4/TP，EP4 |
+| MOME_MODE | align 默认保留调度步尾状态。PREFIX_CACHING=1 MOME_MODE=all 使用逐块快照，必须同步 vLLM 项目分支，核对日志中块长 128、容量和实际命中 |
 | KV_STORE | paired 对真实预填同时写 latent 和 RoPE，legacy 使用逐平面写入。图回放始终使用旧路径 |
 | BATCH_TOKENS | mtp 和 graph 双拓扑默认 4096，可传 2048 或 512。其余配置传 512。reference、trace 实际使用 256、2 个请求，其他模式最多 8 个请求 |
 | MAX_LEN | 131072，单请求输入输出合计上限，可设 256 至 131072 |

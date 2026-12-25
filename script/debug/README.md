@@ -177,3 +177,9 @@ python3 src/vllm-ascend/script/debug/record_8k.py logs/novel-dev.*
 ```
 
 手动导入只读原始目录，可指定多个目标或用 --dest 另选历史目录。只导入已结束的测量。可选 experiment.txt、devices.txt、sink_paths.txt 和 engine_times.txt 分别记录备注、实际卡号、融合路径和引擎分段。不直接修改自动生成的表格。
+
+## 逐块状态与 KV 写入
+
+在项目容器内导出 PYTHONPATH=/project/runtime，事先在宿主机检查独占与空闲。probe_kv_store.py --device 0 比较三种写入的完整 BF16 位模式，--large 额外测试 16105 页上的普通调用和图回放，需约 3 GiB 空闲显存。probe_all_pages.py --device 0 对照四种通道数的 4K 单步、分块、双分叉、跨页 MTP 拒绝和图回放。这里的 0 指已核对的逻辑卡号。两个探针均在无服务时执行。
+
+在前缀开关关闭、PREFIX_CACHING=1 MOME_MODE=all 的两次独立冷启动上分别运行 probe_internal_prefix.py --mode cold --out /project/logs/cold.jsonl 和 probe_internal_prefix.py --mode internal --out /project/logs/internal.jsonl --baseline /project/logs/cold.jsonl。可在第三次独立冷启动上使用 --mode boundary 作为等边界对照。--port 指定端口。internal 先发一个 4096 token 种子，再并发两个分叉，逐条核实 128、256、2048、3968 的命中和输出 ID。以上均为功能检查。
