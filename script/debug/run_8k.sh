@@ -17,6 +17,23 @@ case "$mode" in
 esac
 out=$(mktemp -d "/project/logs/novel-$mode.XXXXXX")
 echo "$out"
+finish() {
+    rc=$?
+    trap - EXIT
+    set +e
+    if [[ -n ${monitor:-} ]]; then
+        kill "$monitor" 2>/dev/null
+        wait "$monitor" 2>/dev/null
+    fi
+    if [[ -s "$out/summary.json" ]]; then
+        python3 "$dir/audit_bs8_timing.py" "$out" > "$out/engine_times.txt" 2>"$out/engine_times.err" || echo "Inspect engine_times.err"
+    fi
+    python3 "$dir/record_8k.py" "$out" || { echo "History import failed for $out" >&2; exit 2; }
+    exit "$rc"
+}
+trap finish EXIT
+printf '%s\n' "${ASCEND_VISIBLE_DEVICES:-}" > "$out/devices.txt"
+printf '%s\n' "${EXPERIMENT_NOTE:-}" > "$out/experiment.txt"
 url=http://127.0.0.1:$port
 pid=$(cat "logs/openpangu-$port.pid")
 [[ "$pid" =~ ^[1-9][0-9]*$ ]]
@@ -66,10 +83,12 @@ idle "$out/before"
     done
 ) > "$out/window" &
 monitor=$!
-trap 'kill "$monitor" 2>/dev/null || true; wait "$monitor" 2>/dev/null || true' EXIT
 rc=0
 python3 -u "$p" bench "$data" "$out" --count "$count" --port "$port" > "$out/bench.log" 2>&1 || rc=$?
 idle "$out/after"
+kill "$monitor" 2>/dev/null || true
+wait "$monitor" 2>/dev/null || true
+monitor=
 if (( rc != 0 )); then tail -20 "$out/bench.log"; exit "$rc"; fi
 sha256sum "$out"/{pilot.json,responses.jsonl,window} >> "$out/checksums"
 python3 "$p" audit "$data" "$out" --count "$count"

@@ -158,3 +158,22 @@ python3 src/vllm-ascend/script/debug/audit_mtp_8k.py "$result_dir" > "$result_di
 先扣除预热，按所有引擎的总接受 token 数除以总草稿 token 数。每个位置的通过率以草稿轮数为分母。三位置接受数之和须与总接受数相符，逐项与官方 CLI 对账。output_quarters 按全服务累计输出的四分位切分到最接近的后一个采样点。不同请求并发，无法从该窗口反推单个请求的接受率。
 
 texts 记录每条全文、首尾各 2048 字符中长度为 32 的重叠子串重复比例。0 表示没有重复子串，1 附近表示高度重复。另报末尾约 1024 字符内是否有短周期完全循环。强制忽略 EOS 可能在自然结束后继续生成。需结合原文核实，不能只看接受率判断模型表现。
+
+### 每次运行自动登记
+
+从本项目主分支的 run_8k.sh 启动压测。dev 和 formal 都在退出时自动写入 /project/logs/novel-8k-history/ 下的 PERFORMANCE.md、PERFORMANCE.csv 和 records/。prepare 不发请求、不写表。设置 EXPERIMENT_NOTE 记录目的与额外差异，容器内 ASCEND_VISIBLE_DEVICES 需与服务实际卡号相同。备注不放密钥、用户请求或其他隐私内容。示例为在已经启动并验证正常的服务上执行一次开发测量。
+
+```bash
+cd /project
+export EXPERIMENT_NOTE='TP4EP4 基线，关闭前缀缓存'
+bash src/vllm-ascend/script/debug/run_8k.sh dev /project/logs/novels-8k.TOCvPj/prepared
+```
+
+每个运行目录对应一行。运行编号、UTC 时间、均值、分位数、吞吐、投机接受率、尾段循环、缓存、并行布局、预算、图模式、数据校验值和运行版本来自原始文件。融合开关取自服务参数，推理版本取第三个提交，压测版本取第二个。确认实际内核请查看对应服务日志。每轮独立保留完整命令和原始日志路径。更新带文件锁，重复导入相同记录不会增加行数，已完成结果的关键字段冲突时拒绝覆盖。FAIL 表示延迟未达标，REVIEW 需复核，提前失败或数据不完整保留为 INCOMPLETE 或 INVALID。强制断电或 SIGKILL 后可手动补录。
+
+```bash
+cd /project
+python3 src/vllm-ascend/script/debug/record_8k.py logs/novel-dev.*
+```
+
+手动导入只读原始目录，可指定多个目标或用 --dest 另选历史目录。只导入已结束的测量。可选 experiment.txt、devices.txt、sink_paths.txt 和 engine_times.txt 分别记录备注、实际卡号、融合路径和引擎分段。不直接修改自动生成的表格。
