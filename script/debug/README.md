@@ -144,3 +144,14 @@ bash "$runner" dev "$raw/prepared"
 使用 vLLM 0.30.0 官方 vllm bench serve Python CLI，custom 数据集，关闭打乱和重复采样，request-rate inf、max-concurrency 8。只在官方 openai 请求完成后额外记录响应，不改变请求发送、限流和计时。每轮 logs/novel-{dev,formal}.* 独立目录保存启动命令、版本、校验值、预热、命令、输入清单、原始指标和窗口采样。responses.jsonl 逐条保存生成原文、实际长度、错误及时间，中止时已完成的请求可查。pilot.json 含完整统计，summary.json 含 TTFT、TPOT 均值和 P95/P99、逐次补位间隔、吞吐、命中、抢占和重复尾段。核对 window 中运行和等待序列，分析填充、持续补位和排空，客户端并发不等于引擎批大小。
 
 实际长度、错误、并发、输出原文或计数不一致均不能通过。两项均值都达标才满足性能阈值。重复尾段需复查，不能据此认定自然场景投机收益。异常或未达标返回非零。16 条通过仅代表开发结果，正式报告使用 64 条。不要用较短输入、缩短输出、合成重复提示或 profiler 数据代替验收。
+
+## 融合 sink 的算子对照
+
+仅供实验工作树。在宿主机核对 4–7 卡全空闲、容器设备映射和健康状态。容器内使用与启动器一致的 CANN 自定义算子环境，ASCEND_VISIBLE_DEVICES=4,5,6,7 和 PYTHONPATH=/project/runtime-sink-ab:/project/runtime，在 /project/src/vllm-ascend-sink-ab 下执行以下命令。
+
+```bash
+python3 -m pytest --noconftest --import-mode=importlib -q tests/ut/ops/test_openpangu_sink.py
+python3 -u script/debug/probe_sink_ab.py
+```
+
+探针用固定种子生成输入，调用真实 SFA 后固定输出与统计量，仅计 sink 合并及 V 投影。对 12 和 24 头分别测 4、8、16、32 token 的图回放，按轮次交替顺序，记录每个形状的误差、耗时样本与中位数。算子计时不计入服务验收。随后使用同一份真实续写数据做完整服务对照。

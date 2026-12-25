@@ -53,3 +53,19 @@ bash "$launcher" stop
 ```
 
 日志追加至 logs/openpangu-$PORT.log，PID 位于 logs/openpangu-$PORT.pid。按本次 PID 和时间范围读取。stop 根据模型、端口和 PID 校验后发送 SIGINT。restart 顺序执行停止和启动。已退出的实例使用 start。管理命令使用同一组环境变量，避免同时操作同一端口。若检查失败，依次核对分支、容器挂载、四卡进程、模型文件、运行时导入和端口。服务启动后显存不足时复查初始化期间是否有其他进程进入。调测和正式实例共用端口与 PID，不能并行。
+
+## sink 融合对照
+
+仅在 proj/openpangu2-flash-910b4-sink-ab 实验分支使用。宿主机项目目录保留主分支 src/vllm-ascend，另把本分支检出至 src/vllm-ascend-sink-ab。容器 /project/runtime-sink-ab/vllm_ascend 下 Python 源码链接指向实验工作树，二进制依赖与 /project/runtime 一致。SINK_FUSION 默认 0 使用原运行时，设为 1 仅支持 PROFILE=mtp，切换至独立运行时并启用 decode sink 融合。其余参数、停止、重启、日志和资源检查同上。
+
+```bash
+cd /kvcachepool/part1/openpangu2-flash-910b4
+export PROFILE=mtp TP=4 PREFIX_CACHING=0 SINK_FUSION=1
+script=src/vllm-ascend-sink-ab/script/serve/openpangu.sh
+bash "$script" config
+bash "$script" start
+bash "$script" health
+# 测试结束后执行 bash "$script" stop
+```
+
+先确认原路径、候选路径的输出与图回放，通过后分别重启使用相同的 8K 续写请求。任何精度异常或图回放失败均停用候选，停止本次服务后设 SINK_FUSION=0 重启。

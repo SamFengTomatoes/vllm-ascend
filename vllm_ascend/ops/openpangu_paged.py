@@ -8,6 +8,8 @@ from math import prod
 import torch
 import torch_npu
 
+from vllm_ascend.ops.triton.openpangu_sink import can_fuse_sink_merge, fused_sink_merge
+
 
 def cache_planes(raw, spec, num_blocks, page_tokens):
     """Use the same plane permutation in every group sharing a physical region.
@@ -185,7 +187,7 @@ def _rotate_cached(x, coefficients, interleaved):
     return result.squeeze(0).to(x.dtype)
 
 
-def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
+def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fuse_sink=False):
     from vllm.model_executor.layers.openpangu_v2 import _rotate
 
     cfg = layer.cfg
@@ -254,20 +256,30 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
         attention_mode=2,
         return_softmax_lse=True,
     )
-    context = merge_sinks(
-        query,
-        qr,
-        sink,
-        sink_pe,
-        scale,
-        out,
-        maximum,
-        total,
+    return sink_projection(
+        query, qr, sink, sink_pe, scale, out, maximum, total, wv, x.dtype, fuse=fuse_sink and graph
     )
-    return torch.bmm(context.transpose(0, 1), wv.transpose(1, 2)).transpose(0, 1).flatten(1).to(x.dtype)
 
 
-def register_paged_mla():
+def sink_projection(query, rotary, sink, sink_pe, scale, result, maximum, total, wv, out_dtype, *, fuse=False):
+    """Merge the learned sinks and apply the head-wise value projection.
+
+    Decode batches take two fused kernels instead of about fifteen small ops.
+    Larger batches keep the GEMM path, which is faster once there are enough
+    rows. Both compute the same FP32 expression; they differ only by
+    summation order before the final cast.
+    """
+    if fuse and can_fuse_sink_merge(query.shape[0]):
+        try:
+            return fused_sink_merge(query, rotary, sink, sink_pe, scale, result, maximum, total, wv, out_dtype)
+        except ValueError:
+            # Unexpected layout: keep the reference semantics.
+            pass
+    context = merge_sinks(query, rotary, sink, sink_pe, scale, result, maximum, total)
+    return torch.bmm(context.transpose(0, 1), wv.transpose(1, 2)).transpose(0, 1).flatten(1).to(out_dtype)
+
+
+def register_paged_mla(*, fuse_sink: bool = False):
     from vllm.model_executor.models.openpangu_v2 import OpenPanguPagedMLA
 
     @OpenPanguPagedMLA.register_oot
@@ -282,4 +294,4 @@ def register_paged_mla():
             return _rotary_rows(self._rope_table, positions), _rotate_cached
 
         def forward(self, layer, *args):
-            return paged_mla(layer, *args)
+            return paged_mla(layer, *args, fuse_sink=fuse_sink)

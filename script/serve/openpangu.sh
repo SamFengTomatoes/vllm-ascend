@@ -13,6 +13,8 @@ profile=${PROFILE:-mtp}
 budget=512
 if [[ $tp == 4 && $profile == mtp ]]; then budget=2048; fi
 batch_tokens=${BATCH_TOKENS:-$budget}
+sink_fusion=${SINK_FUSION:-0}
+[[ "$sink_fusion" == 0 || ( "$sink_fusion" == 1 && "$profile" == mtp ) ]] || exit 2
 prefix_caching=${PREFIX_CACHING:-0}
 prefix_args=(--no-enable-prefix-caching)
 if [[ "$prefix_caching" == 1 ]]; then
@@ -47,7 +49,11 @@ case "$profile" in
         width=$((1 + draft))
         sizes="[$width,$((2 * width)),$((4 * width)),$((8 * width))]"
         extras+=(--compilation-config "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"cudagraph_capture_sizes\":$sizes}")
-        extras+=(--additional-config '{"openpangu_fuse_mhc":true,"openpangu_paged_mla":true}')
+        if [[ "$sink_fusion" == 1 ]]; then
+            extras+=(--additional-config '{"openpangu_fuse_mhc":true,"openpangu_paged_mla":true,"openpangu_fuse_sink":true}')
+        else
+            extras+=(--additional-config '{"openpangu_fuse_mhc":true,"openpangu_paged_mla":true}')
+        fi
         ;;
     hc) extras+=(--enforce-eager --additional-config '{"openpangu_fuse_mhc":true}') ;;
     reference|trace)
@@ -116,6 +122,13 @@ start() {
         [[ "$(git -C "$repo" branch --show-current)" == proj/openpangu2-flash-910b4 ]]
         git -C "$repo" rev-parse --short HEAD
     done
+    if [[ "$sink_fusion" == 1 ]]; then
+        [[ "$(git -C src/vllm-ascend-sink-ab branch --show-current)" == proj/openpangu2-flash-910b4-sink-ab ]]
+        "${run[@]}" bash -ec '
+            test "$(readlink -f /project/runtime-sink-ab/vllm_ascend/ops/openpangu_paged.py)" = /project/src/vllm-ascend-sink-ab/vllm_ascend/ops/openpangu_paged.py
+            test -f /project/runtime-sink-ab/vllm_ascend/ops/triton/openpangu_sink.py
+        '
+    fi
     mkdir -p logs cache/vllm
     IFS=, read -r -a ids <<< "$cards"
     expected=$(printf '/dev/davinci%s\n' "${ids[@]}" | sort -u)
@@ -153,10 +166,14 @@ with socket.socket() as sock:
         logfile=$2
         profile=$3
         profiler=$4
-        shift 4
+        sink_fusion=$5
+        shift 5
         exec >>"$logfile" 2>&1
         date -u
         export PYTHONPATH="/project/runtime:${PYTHONPATH:-}"
+        if [[ "$sink_fusion" == 1 ]]; then
+            export PYTHONPATH="/project/runtime-sink-ab:$PYTHONPATH"
+        fi
         export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=3 HCCL_DETERMINISTIC=true LCCL_DETERMINISTIC=1
         export VLLM_HOST_IP=127.0.0.1 GLOO_SOCKET_IFNAME=lo HCCL_IF_IP=127.0.0.1
         export VLLM_WORKER_MULTIPROC_METHOD=spawn VLLM_CACHE_ROOT=/project/cache/vllm
@@ -171,7 +188,7 @@ with socket.socket() as sock:
         if [[ $profiler == 1 ]]; then mkdir -p /project/logs/npu-profile; fi
         echo "$$" >"$pidfile"
         exec "$@"
-    ' _ "$pidfile" "$logfile" "$profile" "$profiler" "${command[@]}"
+    ' _ "$pidfile" "$logfile" "$profile" "$profiler" "$sink_fusion" "${command[@]}"
     echo "Startup requested. See $root/logs/openpangu-$port.log"
 }
 case "${1:-}" in

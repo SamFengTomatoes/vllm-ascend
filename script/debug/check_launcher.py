@@ -59,6 +59,11 @@ def main():
         assert arg(warm, "--mamba-cache-mode") == "align"
         assert arg(warm, "--compilation-config") == arg(a, "--compilation-config")
         assert arg(warm, "--gpu-memory-utilization") == "0.85"
+        for prefix in ("0", "1"):
+            fused = argv(TP=tp, PREFIX_CACHING=prefix, SINK_FUSION="1")
+            assert json.loads(arg(fused, "--additional-config"))["openpangu_fuse_sink"] is True
+            assert ("--enable-prefix-caching" in fused) == (prefix == "1")
+            assert arg(fused, "--compilation-config") == arg(a, "--compilation-config")
         b = argv(profiler=True, TP=tp)
         assert b[:-2] == a
         assert json.loads(arg(b, "--profiler-config"))["max_iterations"] == 3
@@ -72,6 +77,8 @@ def main():
     for bad in (
         {"TP": "2", "BATCH_TOKENS": "2048"},
         {"TP": "3"},
+        {"SINK_FUSION": "2"},
+        {"SINK_FUSION": "1", "PROFILE": "graph"},
         {"PREFIX_CACHING": "yes"},
         {"PROFILE": "reference", "PREFIX_CACHING": "1"},
         {"NPUPROFILE": "2"},
