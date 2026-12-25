@@ -4,7 +4,8 @@ set -euo pipefail
 cd /project
 export PYTHONPATH="/project/runtime:${PYTHONPATH:-}" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2
 model=/project/weights/openPangu-2.0-Flash-W4A8-ssz
-port=18082
+port=${PORT:-18082}
+[[ $port =~ ^[1-9][0-9]{3,4}$ && $port -le 65535 ]] || exit 2
 input_len=${PILOT_INPUT:-64}
 [[ "$input_len" == 64 || "$input_len" == 8192 ]] || exit 2
 out=${PILOT_OUTPUT:-8}

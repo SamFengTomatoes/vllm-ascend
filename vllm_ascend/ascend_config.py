@@ -578,6 +578,7 @@ class AscendConfig:
     enable_dsa_cp: bool = False
     openpangu_fuse_mhc: bool = False
     openpangu_paged_mla: bool = False
+    openpangu_kv_store: Literal["legacy", "paired"] = "legacy"
     sfa_dcp_force_tmajor_restore: bool = False
     enable_force_eplb: bool = False
     enable_pcp_o_proj_weight_sharding: bool = True

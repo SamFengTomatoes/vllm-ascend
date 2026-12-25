@@ -292,17 +292,12 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
     return torch.bmm(context.transpose(0, 1), wv.transpose(1, 2)).transpose(0, 1).flatten(1).to(x.dtype)
 
 
-def register_paged_mla():
+def register_paged_mla(*, store_mode="legacy"):
     from vllm.model_executor.models.openpangu_v2 import OpenPanguPagedMLA
 
     @OpenPanguPagedMLA.register_oot
     class AscendOpenPanguPagedMLA(OpenPanguPagedMLA):
-        def __init__(self):
-            from vllm.config import get_current_vllm_config
-
-            super().__init__()
-            config = get_current_vllm_config().additional_config or {}
-            self.paired_store = config.get("openpangu_kv_store", "legacy") == "paired"
+        paired_store = store_mode == "paired"
 
         def prepare_rotary(self, positions, theta, dim, interleaved, max_len):
             if interleaved or dim != 64 or not max_len or positions.device.type != "npu":
