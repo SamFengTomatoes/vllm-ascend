@@ -11,7 +11,7 @@ length=${MAX_LEN:-131072}
 name=openpangu-flash
 profile=${PROFILE:-mtp}
 budget=512
-if [[ $tp == 4 && $profile == mtp ]]; then budget=2048; fi
+if [[ $profile == mtp || $profile == graph ]]; then budget=4096; fi
 batch_tokens=${BATCH_TOKENS:-$budget}
 prefix_caching=${PREFIX_CACHING:-0}
 prefix_args=(--no-enable-prefix-caching)
@@ -23,7 +23,9 @@ elif [[ "$prefix_caching" != 0 ]]; then
 fi
 profiler=${NPUPROFILE:-0}
 [[ $profiler == 0 || $profiler == 1 ]] || exit 2
-[[ "$batch_tokens" == 512 || ( "$batch_tokens" == 2048 && "$profile" == mtp && "$tp" == 4 ) ]] || exit 2
+[[ "$batch_tokens" == 512 || ( "$batch_tokens" =~ ^(2048|4096)$ && ( "$profile" == mtp || "$profile" == graph ) ) ]] || exit 2
+kv_store=${KV_STORE:-paired}
+[[ $kv_store == paired || $kv_store == legacy ]] || exit 2
 [[ $profile == trace || $profile == reference || $profile == hc || $profile == graph || $profile == mtp ]] || exit 2
 [[ "$cards" =~ ^[0-9]+(,[0-9]+){3}$ && "$port" =~ ^[1-9][0-9]{3,4}$ && "$port" -le 65535 ]] || exit 2
 [[ "$length" =~ ^[1-9][0-9]{2,5}$ && "$length" -ge 256 && "$length" -le 131072 ]] || exit 2
@@ -47,7 +49,7 @@ case "$profile" in
         width=$((1 + draft))
         sizes="[$width,$((2 * width)),$((4 * width)),$((8 * width))]"
         extras+=(--compilation-config "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"cudagraph_capture_sizes\":$sizes}")
-        extras+=(--additional-config '{"openpangu_fuse_mhc":true,"openpangu_paged_mla":true}')
+        extras+=(--additional-config "{\"openpangu_fuse_mhc\":true,\"openpangu_paged_mla\":true,\"openpangu_kv_store\":\"$kv_store\"}")
         ;;
     hc) extras+=(--enforce-eager --additional-config '{"openpangu_fuse_mhc":true}') ;;
     reference|trace)

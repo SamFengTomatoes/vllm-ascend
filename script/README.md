@@ -18,4 +18,4 @@ bash script/debug/serve_probe.sh config
 python3 script/debug/check_launcher.py
 ```
 
-默认 TP4、DP1、EP4，异步调度关闭，分块预填开启。每个调度步最多 2048 个 token，预算由整批共享。8K 提示单独占用预算时至少需要 4 步，混合解码时可能更多。MTP3 下每个请求验证 4 个位置，解码按 4、8、16、32 捕获。日常开发使用短测，Profiling 和正式测速分开。
+默认 TP4、DP1、EP4，异步调度关闭，分块预填开启。每个调度步最多 4096 个 token，预算由整批共享。8K 提示单独占用预算时至少需要 2 步，混合解码时可能更多。MTP3 下每个请求验证 4 个位置，解码按 4、8、16、32 捕获。日常开发使用短测，Profiling 和正式测速分开。

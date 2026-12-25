@@ -145,6 +145,18 @@ def _store(plane, slots, rows):
     torch_npu.npu_scatter_nd_update_(plane.view(-1, plane.size(-1)), slots.reshape(-1, 1), rows.contiguous())
 
 
+def _store_pair(latent, rope, slots, kv, kr):
+    """One PA write for two independent BF16 planes, with distinct live slots."""
+    torch_npu.npu_scatter_pa_kv_cache(
+        kv.contiguous().view(-1, 1, 512),
+        kr.contiguous().view(-1, 1, 64),
+        latent,
+        rope,
+        slots.contiguous().view(-1),
+        cache_mode="Norm",
+    )
+
+
 def _inference_weights(layer):
     # These tensors depend only on the checkpoint, not on the current pages.
     # Warmup materializes them before graph capture. Keep the value projection
@@ -202,8 +214,21 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph):
     else:
         ends = meta.query_start_loc[1:].int().contiguous()
         lens = meta.seq_lens_gpu[: len(ends)].int().contiguous()
-    _store(latent, slot, kv)
-    _store(rope, slot, kr)
+    # The scheduler gives each unpadded query a unique writable slot.
+    # Graph padding aliases the null page. Never send it to PA scatter.
+    if (
+        not graph
+        and layer.paged_mla.paired_store
+        and meta.num_prefills > 0
+        and len(slot) == len(x) == meta.num_actual_tokens
+        and kv.dtype == torch.bfloat16
+        and latent.shape[1:] == (128, 1, 512)
+        and rope.shape[1:] == (128, 1, 64)
+    ):
+        _store_pair(latent, rope, slot, kv, kr)
+    else:
+        _store(latent, slot, kv)
+        _store(rope, slot, kr)
     if layer.indexer is not None:
         li = layer.indexer
         rotate = _rotate_cached if isinstance(phase, tuple) else _rotate
@@ -272,6 +297,13 @@ def register_paged_mla():
 
     @OpenPanguPagedMLA.register_oot
     class AscendOpenPanguPagedMLA(OpenPanguPagedMLA):
+        def __init__(self):
+            from vllm.config import get_current_vllm_config
+
+            super().__init__()
+            config = get_current_vllm_config().additional_config or {}
+            self.paired_store = config.get("openpangu_kv_store", "legacy") == "paired"
+
         def prepare_rotary(self, positions, theta, dim, interleaved, max_len):
             if interleaved or dim != 64 or not max_len or positions.device.type != "npu":
                 return super().prepare_rotary(positions, theta, dim, interleaved, max_len)

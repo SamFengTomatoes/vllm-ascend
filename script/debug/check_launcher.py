@@ -27,7 +27,7 @@ def arg(values, flag):
 
 
 def main():
-    for tp, dp, budget in [("4", "1", "2048"), ("2", "2", "512")]:
+    for tp, dp, budget in [("4", "1", "4096"), ("2", "2", "4096")]:
         a = argv(TP=tp)
         assert a[:2] == ["vllm", "serve"]
         assert arg(a, "--tensor-parallel-size") == tp and arg(a, "--data-parallel-size") == dp
@@ -62,6 +62,9 @@ def main():
         b = argv(profiler=True, TP=tp)
         assert b[:-2] == a
         assert json.loads(arg(b, "--profiler-config"))["max_iterations"] == 3
+    for mode in ("paired", "legacy"):
+        assert json.loads(arg(argv(KV_STORE=mode), "--additional-config"))["openpangu_kv_store"] == mode
+    assert arg(argv(BATCH_TOKENS="2048"), "--max-num-batched-tokens") == "2048"
     assert arg(argv(BATCH_TOKENS="512"), "--max-num-batched-tokens") == "512"
     assert arg(argv(PROFILE="graph", PREFIX_CACHING="1"), "--block-size") == "128"
     graph = argv(PROFILE="graph")
@@ -70,7 +73,8 @@ def main():
     for mode in ("hc", "reference", "trace"):
         assert "--enforce-eager" in argv(PROFILE=mode)
     for bad in (
-        {"TP": "2", "BATCH_TOKENS": "2048"},
+        {"BATCH_TOKENS": "4097"},
+        {"KV_STORE": "bad"},
         {"TP": "3"},
         {"PREFIX_CACHING": "yes"},
         {"PROFILE": "reference", "PREFIX_CACHING": "1"},

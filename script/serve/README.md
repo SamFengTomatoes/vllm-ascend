@@ -12,7 +12,7 @@
 export PROJECT_DIR=/kvcachepool/part1/openpangu2-flash-910b4
 cd "$PROJECT_DIR"
 export CONTAINER=openpangu2-flash-910b4-dev CARDS=4,5,6,7
-export TP=4 PROFILE=mtp MAX_LEN=131072 BATCH_TOKENS=2048 PORT=18082
+export TP=4 PROFILE=mtp MAX_LEN=131072 BATCH_TOKENS=4096 PORT=18082
 launcher=src/vllm-ascend/script/serve/openpangu.sh
 bash "$launcher" config
 bash "$launcher" start
@@ -36,12 +36,13 @@ start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预�
 | PROFILE | mtp 为三层草稿、128 token 页、FULL_DECODE_ONLY。graph 为无投机解码图。hc 为融合 mHC 的 eager 对照。reference 为 eager 参考。trace 额外启用逐层调试钩子 |
 | PREFIX_CACHING | 0 默认关闭，1 仅用于 graph 或 mtp 的 align 实验。显式返回 prompt_tokens_details.cached_tokens。要求两个项目分支同步至包含环形页复制支持的版本，禁止混用旧版后端。见[短测](../debug/README.md#align) |
 | TP | 4 或 2，DP 自动取 4/TP，EP4 |
-| BATCH_TOKENS | TP4 mtp 默认 2048，也可选 512。其余配置传 512。reference、trace 实际使用 256、2 个请求，其他模式最多 8 个请求 |
+| KV_STORE | paired 对真实预填同时写 latent 和 RoPE，legacy 使用逐平面写入。图回放始终使用旧路径 |
+| BATCH_TOKENS | mtp 和 graph 双拓扑默认 4096，可传 2048 或 512。其余配置传 512。reference、trace 实际使用 256、2 个请求，其他模式最多 8 个请求 |
 | MAX_LEN | 131072，单请求输入输出合计上限，可设 256 至 131072 |
 | PORT | 18082，可设 1000 至 65535 |
 | NPUPROFILE | 0 关闭。1 打开采集接口，延迟 2 步，采集 3 步。调测入口自动设为 1 |
 
-verify_cards.py 无位置参数，由启动器传入 ASCEND_VISIBLE_DEVICES 核验物理与逻辑编号。启动前两次检查卡进程。有占用请等待，保持显存比例 0.85，不干预其他任务。切换 TP2 时同时指定 TP=2 BATCH_TOKENS=512。
+verify_cards.py 无位置参数，由启动器传入 ASCEND_VISIBLE_DEVICES 核验物理与逻辑编号。启动前两次检查卡进程。有占用请等待，保持显存比例 0.85，不干预其他任务。切换 TP2 时指定 TP=2。
 
 ## 运维与排查
 
