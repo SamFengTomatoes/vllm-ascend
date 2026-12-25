@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "script/debug"))
 import accept_8k as bench  # noqa: E402
+import audit_mtp_8k as mtp  # noqa: E402
 
 
 def sample(n=16, ttft=1.5, tpot=14):
@@ -83,3 +84,40 @@ def test_limits_and_repetition():
     assert not bench.summarize(*sample(ttft=1.501), 16)["thresholds_met"]
     assert bench.repeated_tail("故事" * 600)
     assert not bench.repeated_tail("正文")
+
+
+def counters(k):
+    return "\n".join(
+        [
+            f'vllm:generation_tokens_total{{engine="0"}} {100 * k}',
+            f'vllm:spec_decode_num_drafts_total{{engine="0"}} {10 * k}',
+            f'vllm:spec_decode_num_draft_tokens_total{{engine="0"}} {30 * k}',
+            f'vllm:spec_decode_num_accepted_tokens_total{{engine="0"}} {12 * k}',
+            *[
+                f'vllm:spec_decode_num_accepted_tokens_per_pos_total{{position="{i}"}} {n * k}'
+                for i, n in enumerate((7, 3, 2))
+            ],
+        ]
+    )
+
+
+def test_mtp_warmup_positions_and_quarters():
+    before, after = mtp.snapshot(counters(1)), mtp.snapshot(counters(5))
+    stats = mtp.interval(before, after)
+    assert stats["acceptance_pct"] == 40 and stats["accepted"] == 48
+    assert stats["mean_length"] == 2.2 and stats["per_position_pct"] == [70, 30, 20]
+    window = "".join(f"{i}.00\n{counters(i)}\n" for i in range(1, 6))
+    assert [q["generated"] for q in mtp.quarters(before, after, window)] == [100] * 4
+    with pytest.raises(ValueError):
+        mtp.interval(after, before)
+    after["pos0"] += 1
+    with pytest.raises(ValueError):
+        mtp.interval(before, after)
+
+
+def test_mtp_multi_engine_and_text():
+    combined = mtp.snapshot(counters(2) + "\n" + counters(1).replace('engine="0"', 'engine="1"'))
+    assert combined == mtp.snapshot(counters(3))
+    assert mtp.duplicate_32("故事" * 2000) > 0.99
+    assert mtp.duplicate_32("短句") is None
+    assert mtp.duplicate_32("".join(map(chr, range(2000)))) == 0
