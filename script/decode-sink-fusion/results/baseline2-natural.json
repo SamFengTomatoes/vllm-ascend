@@ -1,0 +1,66 @@
+[
+ [
+  "The capital of France is",
+  " Paris. 这句话中，Paris 前面用什么冠词？  \n在句子“The capital of France is Paris.”中，Paris 前面不需要使用冠词。因为地名（如城市名、国家名等）通常不加冠词。因此，正确答案是：不加冠词。  \n"
+ ],
+ [
+  "Question: What is 17 times 23?\nAnswer:",
+  " 17 times 23 is 391. You can calculate this by multiplying 17 by 23, which gives you 391. \n\n**Step-by-step explanation:**  \n17 × 23 = 391  \n\nSo, the answer is **391"
+ ],
+ [
+  "The first three prime numbers are",
+  " 2, 3, and 5, and the first three composite numbers are 4, 6, and 8. A fascinating pattern emerges when we find the sums of the prime numbers and the sums of the composite numbers in these sets. The sum of the first three prime numbers is 10,"
+ ],
+ [
+  "Water boils at a temperature of",
+  " 212°F, 100°C, and 373 K. This is an example of\nA. a physical property\nB. a physical change\nC. a chemical property\nD. a chemical change\nA\nThe correct answer is A. a physical property. The boiling point"
+ ],
+ [
+  "The largest planet in the solar system is",
+  " Jupiter. It is a gas giant with a mass about one-thousandth that of the Sun and is the third-brightest object in the night sky.\nA. The largest planet in the solar system is Jupiter.\nB. It is a gas giant with a mass about one-thousandth that of the Sun\n"
+ ],
+ [
+  "Question: If a train travels 60 kilometers in 45 minutes, what is its average speed in km/h?\nAnswer:",
+  " First, convert 45 minutes to hours: 45 minutes = 45/60 = 0.75 hours. Then, use the formula for average speed: Speed = Distance / Time. So, Speed = 60 km / 0.75 h = 80 km"
+ ],
+ [
+  "The chemical symbol for gold is",
+  " Au, from the Latin word for gold, aurum. Gold is a heavy metal (density 19.3 g/cm3) and is one of the most precious metals. It is a bright, slightly reddish yellow, dense, soft, malleable, and ductile metal in transition metal series."
+ ],
+ [
+  "In English, the plural of the word 'child' is",
+  " 'children'. This is an example of an irregular plural. Which of the following words also has an irregular plural form? A) box B) ox C) baby D) city\nB) ox\nThe question is asking for a word that, like 'child' which becomes 'children', has an irregular plural form"
+ ],
+ [
+  "Question: What is the remainder when 100 is divided by 7?\nAnswer:",
+  " We can use the division algorithm to find the remainder. 100 divided by 7 gives 14 with a remainder of 2, because 7 * 14 = 98 and 100 - 98 = 2. So the remainder is 2.</think>The remainder"
+ ],
+ [
+  "The author of the play 'Romeo and Juliet' is",
+  " William Shakespeare. The play is a tragedy about two young star-crossed lovers whose deaths ultimately reconcile their feuding families. It was written early in Shakespeare's career as a playwright between 1591 and 1595. The story is based on a narrative by William Painter, but Shakespeare significantly"
+ ],
+ [
+  "A triangle has angles of 50 and 60 degrees. The third angle is",
+  " what?  \nA. 70 degrees  \nB. 80 degrees  \nC. 90 degrees  \nD. 100 degrees\nA. 70 degrees\nThe sum of the angles in a triangle is always 180 degrees. Given that two angles are 50 degrees"
+ ],
+ [
+  "The country where the city of Kyoto is located is",
+  "\nA. China\nB. Japan\nC. South Korea\nD. Vietnam\n\nB. Japan  \n\nDetailed Analysis:  \nKyoto is a historical city in Japan, known for its rich cultural heritage, including temples, shrines, and traditional gardens. It served as the capital of Japan for over a thousand years"
+ ],
+ [
+  "Question: Simplify the expression 2(x + 3) - 4.\nAnswer:",
+  " First, distribute the 2: 2x + 6. Then, subtract 4: 2x + 2. So, the simplified expression is 2x + 2.</think>The expression simplifies to \\(2x + 2\\).\n\n**Step-by-step explanation:**  \n1. Distribute"
+ ],
+ [
+  "The opposite of the word 'ancient' is",
+  " ___\nA. modern\nB. old\nC. new\nD. recent\nA,C,D,B (all are correct)  \n\nThe correct answer is **A, C, D, B (all are correct)**.  \n\n### Explanation:  \n- **Modern (A)** – Directly contrasts with \""
+ ],
+ [
+  "The number of days in a leap year is",
+  " 366 days. A leap year occurs every 4 years, and it has an extra day (February 29) to account for the fact that the Earth's orbit around the Sun takes approximately 365.25 days. This extra day ensures that the calendar remains aligned with the seasons over"
+ ],
+ [
+  "Question: Which is larger, 3/7 or 4/9?\nAnswer:",
+  " To compare 3/7 and 4/9, we can find a common denominator. The least common multiple of 7 and 9 is 63. Convert 3/7 to 27/63 (3×9/7×9) and 4/9 to 28"
+ ]
+]

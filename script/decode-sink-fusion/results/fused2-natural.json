@@ -1,0 +1,66 @@
+[
+ [
+  "The capital of France is",
+  " Paris. 这句话中“Paris”前面为什么不加the？  \n在英语中，城市名称作为专有名词时，通常不加冠词“the”。例如，像“Paris”、“London”、“Beijing”等城市名称都是直接使用，不需要加“the”。  \n因此，在句子“"
+ ],
+ [
+  "Question: What is 17 times 23?\nAnswer:",
+  " To multiply 17 by 23, you can use the standard multiplication algorithm. First, multiply 17 by 3 (the ones digit of 23) to get 51. Then, multiply 17 by 20 (the tens digit of 23) to get "
+ ],
+ [
+  "The first three prime numbers are",
+  " 2, 3, and 5, and the first three composite numbers are 4, 6, and 8. A number is called \"prime-composite\" if it can be expressed as the product of a prime number and a composite number. For example, 12 is prime-composite because"
+ ],
+ [
+  "Water boils at a temperature of",
+  " 212°F, 100°C, or 373 K. The task is to find the Kelvin temperature at which water freezes. \n\nTo solve this, we need to know the freezing point of water in Celsius, which is 0°C. Since the Kelvin scale is offset"
+ ],
+ [
+  "The largest planet in the solar system is",
+  " Jupiter. It is 318 times more massive than Earth. The mass of Jupiter is 1.9 × 10 27 kg. If the radius of Jupiter is 60,270 km, what is the density of Jupiter? (ans: 1700 kg/m"
+ ],
+ [
+  "Question: If a train travels 60 kilometers in 45 minutes, what is its average speed in km/h?\nAnswer:",
+  " First, convert 45 minutes to hours: 45 minutes = 45/60 = 0.75 hours. Then, use the formula for average speed: speed = distance / time. So, speed = 60 km / 0.75 h = 80 km"
+ ],
+ [
+  "The chemical symbol for gold is",
+  " Au, from the Latin word for gold, \"aurum.\" Gold is a transition metal and a precious metal. It is the most malleable and ...\nWhat is the chemical symbol for gold? | Reference.com\nThe chemical symbol for gold is Au, which comes from the Latin word for gold, \"aurum"
+ ],
+ [
+  "In English, the plural of the word 'child' is",
+  " 'children'. This is an example of which type of pluralization?\nA. Regular Plural\nB. Irregular Plural\nC. Collective Noun\nD. Uncountable Noun\nB\nThe word 'child' changes to 'children' in its plural form, which does not follow the standard"
+ ],
+ [
+  "Question: What is the remainder when 100 is divided by 7?\nAnswer:",
+  " We can use the division algorithm to find the remainder. 100 divided by 7 gives a quotient of 14 and a remainder of 2, because 7 * 14 = 98 and 100 - 98 = 2. So the remainder is 2."
+ ],
+ [
+  "The author of the play 'Romeo and Juliet' is",
+  " ___\nA. William Shakespeare\nB. Charles Dickens\nC. Jane Austen\nD. Mark Twain\n\nA. William Shakespeare  \n\nThe correct answer is A, William Shakespeare. He is widely regarded as one of the greatest writers in the English language and is particularly famous for his plays and sonnets."
+ ],
+ [
+  "A triangle has angles of 50 and 60 degrees. The third angle is",
+  " what?  \nA. 70 degrees  \nB. 80 degrees  \nC. 90 degrees  \nD. 100 degrees\nA. 70 degrees\nThe sum of the angles in a triangle is always 180 degrees. Given that two angles of the triangle are "
+ ],
+ [
+  "The country where the city of Kyoto is located is",
+  "\nA. China\nB. Japan\nC. South Korea\nD. Vietnam\n\nB. Japan  \n\n**Detailed Analysis:**  \nKyoto is a historical city in Japan, known for its rich cultural heritage, including temples, shrines, and traditional gardens. It served as the capital of Japan for over a thousand"
+ ],
+ [
+  "Question: Simplify the expression 2(x + 3) - 4.\nAnswer:",
+  " First, distribute the 2: 2x + 6. Then subtract 4: 2x + 2. So the simplified expression is 2x + 2.  \n\nNow, let's apply a similar process to simplify the expression 3(2y - 5) + 2("
+ ],
+ [
+  "The opposite of the word 'ancient' is",
+  " ___\nA. modern\nB. old\nC. new\nD. recent\n\nA. modern  \nThe correct answer is A. modern. The term 'ancient' refers to something that is very old, often from a distant past, typically associated with historical eras. In contrast, 'modern' signifies"
+ ],
+ [
+  "The number of days in a leap year is",
+  " 366 days. A leap year occurs every 4 years to account for the fact that the Earth's orbit around the Sun takes approximately 365.25 days. By adding an extra day (February 29) every 4 years, the calendar remains synchronized with the astronomical year. \n\n"
+ ],
+ [
+  "Question: Which is larger, 3/7 or 4/9?\nAnswer:",
+  " To compare 3/7 and 4/9, we can use cross-multiplication. Multiply the numerator of the first fraction by the denominator of the second fraction, and the numerator of the second fraction by the denominator of the first fraction. This gives us 3 * 9 = 27 and "
+ ]
+]

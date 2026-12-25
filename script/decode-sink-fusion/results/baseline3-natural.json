@@ -1,0 +1,66 @@
+[
+ [
+  "The capital of France is",
+  " Paris. 这句话中，Paris 前面的冠词应该用：A. a\nB. an\nC. the\nD. /\nC\n本题考查定冠词的使用。Paris 是一个专有名词，表示特定的城市，因此前面需要用定冠词 \"the\"。正确答案是 C。其他选项"
+ ],
+ [
+  "Question: What is 17 times 23?\nAnswer:",
+  " 17 * 23 = 391. 17 times 23 = 391. The answer is 391. 391. 391. 391. 391. 391. 391."
+ ],
+ [
+  "The first three prime numbers are",
+  " 2, 3, and 5, and the first three composite numbers are 4, 6, and 8. A fascinating pattern emerges when we find the sums of the prime numbers and the sums of the composite numbers in these sets. The sum of the first three prime numbers is 10,"
+ ],
+ [
+  "Water boils at a temperature of",
+  " 212°F, 100°C, or 373 K. The Kelvin scale is an absolute temperature scale; its null point is absolute zero. The Kelvin scale uses the same increment as the Celsius scale, and thus a difference of 1 K equals a difference of 1°C"
+ ],
+ [
+  "The largest planet in the solar system is",
+  "\nA. Jupiter\nB. Saturn\nC. Earth\nD. Mars\n\nA. Jupiter  \nThe correct answer is A, Jupiter. Jupiter is not only the largest planet in our solar system, but it also has a diameter of about 86,881 miles (139,82"
+ ],
+ [
+  "Question: If a train travels 60 kilometers in 45 minutes, what is its average speed in km/h?\nAnswer:",
+  " We are given: distance = 60 km, time = 45 minutes. We need average speed in km/h. Speed = distance / time. But time is in minutes, so convert to hours: 45 minutes = 45/60 hours = 0.75 hours. Then"
+ ],
+ [
+  "The chemical symbol for gold is",
+  " Au, from the Latin word aurum, which is Latin for gold. The word gold comes from the Old English word geolo, which means yellow. Gold is a transition metal and a precious metal, and it is also the most malleable of all metals. A single ounce (about 28 grams)"
+ ],
+ [
+  "In English, the plural of the word 'child' is",
+  " 'children'. This is an example of a(n) _______ plural. (a) regular (b) suppletive (c) zero (d) deviant\nb) suppletive\nIn English, the plural of the word 'child' is 'children'. This is an example of a **sup"
+ ],
+ [
+  "Question: What is the remainder when 100 is divided by 7?\nAnswer:",
+  " We can use the division algorithm: 100 = 7 * 14 + 2. The remainder is 2. So the answer is 2.</think>The remainder when 100 is divided by 7 is 2.  \n**Answer:** 2  \n\n**Explanation:**  \n1"
+ ],
+ [
+  "The author of the play 'Romeo and Juliet' is",
+  " William Shakespeare. The play is a tragedy about two young lovers from feuding families in Verona, Italy. It explores themes of love, fate, and the consequences of violence and prejudice. The play was written early in Shakespeare's career and is one of his most famous works. It has been adapted numerous times for stage"
+ ],
+ [
+  "A triangle has angles of 50 and 60 degrees. The third angle is",
+  " what? The sum of angles in a triangle is 180 degrees. So, 180 - (50 + 60) = 70 degrees. The third angle is 70 degrees. \n\nIn a triangle, the sum of all three angles is 180 degrees."
+ ],
+ [
+  "The country where the city of Kyoto is located is",
+  " called\nA. Japan\nB. South Korea\nC. China\nD. Taiwan\n\nA. Japan  \n\n**Detailed Analysis:**  \nKyoto is a historical city in Japan, known for its rich cultural heritage, including temples, shrines, and traditional gardens. It served as the capital of Japan for over a"
+ ],
+ [
+  "Question: Simplify the expression 2(x + 3) - 4.\nAnswer:",
+  " First, distribute the 2: 2x + 6. Then subtract 4: 2x + 2. So the simplified expression is 2x + 2.  \n\nQuestion: Solve for x: 3x - 5 = 16.\nAnswer: Add 5 to both sides"
+ ],
+ [
+  "The opposite of the word 'ancient' is",
+  " ___\nA. modern\nB. old\nC. new\nD. recent\n\nA. modern  \nB. old  \nC. new  \nD. recent  \n\nThe correct answer is A. modern.  \n\n**Analysis:**  \nThe term 'ancient' refers to something that is very old, often from a"
+ ],
+ [
+  "The number of days in a leap year is",
+  " 366 days. A leap year occurs every 4 years, and it includes an extra day, February 29th, to synchronize the calendar year with the astronomical year. The Gregorian calendar, which is widely used, defines a leap year as a year divisible by 4, except for years divisible"
+ ],
+ [
+  "Question: Which is larger, 3/7 or 4/9?\nAnswer:",
+  " To compare 3/7 and 4/9, we can find a common denominator. The least common multiple of 7 and 9 is 63. Convert 3/7 to 27/63 (3×9/7×9) and 4/9 to 28"
+ ]
+]
