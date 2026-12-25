@@ -170,6 +170,16 @@ def verify_and_update_config(cls, vllm_config) -> None:
             assert cache_config.mamba_cache_mode == "align", (
                 "mamba_cache_mode only support 'align' when kv_transfer enabled now!"
             )
+    if (
+        cache_config.enable_prefix_caching
+        and cache_config.mamba_cache_mode == "all"
+        and getattr(getattr(model_config, "hf_text_config", None), "model_type", None) == "openpangu_v2"
+    ):
+        # Generic all-mode alignment consumes the requested chunk size.
+        # Replacing it with max_model_len would inflate the MLA pages too.
+        if cache_config.mamba_block_size != 128 or cache_config.block_size != 128:
+            raise ValueError("OpenPangu all requires --block-size 128 --mamba-block-size 128")
+        return
     if cache_config.enable_prefix_caching and cache_config.mamba_cache_mode == "align":
         cache_config.mamba_block_size = cache_config.block_size
     else:

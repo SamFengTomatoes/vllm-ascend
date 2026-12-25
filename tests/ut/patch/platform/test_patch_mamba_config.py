@@ -314,3 +314,28 @@ def test_kv_store_rejects_non_align_explicit_mode():
         pytest.raises(AssertionError, match="only support 'align'"),
     ):
         HybridAttentionMambaModelConfig.verify_and_update_config(config)
+
+
+@pytest.mark.parametrize(
+    "mode,model,expected",
+    [
+        ("all", "openpangu_v2", 128),
+        ("align", "openpangu_v2", 128),
+        ("all", "other", 131072),
+    ],
+)
+def test_openpangu_checkpoint_block_size(mode, model, expected):
+    config = _config(prefix_caching=True, mamba_cache_mode=mode)
+    config.model_config.max_model_len = 131072
+    config.model_config.hf_text_config = SimpleNamespace(model_type=model)
+    config.cache_config.mamba_block_size = 128
+    _run(config)
+    assert config.cache_config.mamba_block_size == expected
+
+
+def test_openpangu_rejects_mismatched_checkpoint_page():
+    config = _config(prefix_caching=True, mamba_cache_mode="all")
+    config.model_config.hf_text_config = SimpleNamespace(model_type="openpangu_v2")
+    config.cache_config.mamba_block_size = 256
+    with pytest.raises(ValueError, match="mamba-block-size 128"):
+        _run(config)
