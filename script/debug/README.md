@@ -25,6 +25,10 @@ bench_pilot.sh 默认 8 条 64 输入、8 输出。容器内 PILOT_INPUT 可选 
 
 ## 2. 复现 8K Profiling
 
+同步 MTP3 块表对照在宿主机用 `PACK_BLOCK_TABLES=0` 和 `PACK_BLOCK_TABLES=1` 分别启动，默认值为 1。两组都跳过空填充。仅满批且同形的非环形直连表合并提交，组数、调度、页分配和地址语义不变。比较满批 8×4 行的完整步骤，核对 H2D 次数和 CPU 事件，另查缩批、补位、跨 128 边界及前缀恢复。压测用同一份 16 条真实小说和相同权重，TP4EP4、0.85、MNBT 4096、全图解码、paired、sink 和前缀 all 保持一致。
+
+需要查栈时可用 `PROFILE_STACK=1 bash script/debug/serve_probe.sh config` 预览参数，确认后将 config 换成 start。该选项走 Ascend 的 with_modules，先检查 trace 中的 Python 事件和调用链。用不带栈的独立采集比较设备任务，端到端复测用正式入口关闭 NPUPROFILE。
+
 先停止同端口的正式服务。下列命令在宿主机运行，使用新的日志编号。serve_probe.sh 是宿主机入口，复用正式启动器检查设备，采集时使用相同调度参数。服务日志仍由 logs/openpangu-18082.log 记录。
 
 ```bash

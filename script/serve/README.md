@@ -43,6 +43,8 @@ start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预�
 | BATCH_TOKENS | mtp 和 graph 双拓扑默认 4096，可传 2048 或 512。其余配置传 512。reference、trace 实际使用 256、2 个请求，其他模式最多 8 个请求 |
 | MAX_LEN | 131072，单请求输入输出合计上限，可设 256 至 131072 |
 | PORT | 18082，可设 1000 至 65535 |
+| PACK_BLOCK_TABLES | 1 默认允许同步 mtp 满批合并提交同形块表，0 保留逐组提交。非满批、异步、DCP、异形表、环形表保持逐组提交。空 padding 保护独立生效 |
+| PROFILE_STACK | 0 默认关闭，1 需 NPUPROFILE=1，传 torch_profiler_with_stack=true。当前 Ascend 后端映射到 with_modules，需检查实际 Python 帧。不用于时延验收 |
 | NPUPROFILE | 0 关闭。1 打开采集接口，延迟 2 步，采集 3 步。调测入口自动设为 1 |
 
 verify_cards.py 无位置参数，由启动器传入 ASCEND_VISIBLE_DEVICES 核验物理与逻辑编号。启动前两次检查卡进程。有占用请等待，保持显存比例 0.85，不干预其他任务。切换 TP2 时指定 TP=2。

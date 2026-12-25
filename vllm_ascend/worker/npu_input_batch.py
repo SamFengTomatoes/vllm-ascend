@@ -62,6 +62,7 @@ class NPUInputBatch(InputBatch):
         reasoning_config: "ReasoningConfig | None" = None,
         use_replayssm: bool = False,
         slot_mapping_modes: list | None = None,
+        pack_block_tables: bool = False,
     ):
         self.use_replayssm = use_replayssm
         self.slot_mapping_modes = slot_mapping_modes
@@ -141,6 +142,7 @@ class NPUInputBatch(InputBatch):
             kernel_sizes=[sizes[0] if isinstance(sizes, list) else sizes for sizes in kernel_block_sizes],
             cp_kv_cache_interleave_size=cp_kv_cache_interleave_size,
             kv_cache_groups=kv_cache_groups,
+            pack_block_tables=pack_block_tables,
         )
 
         # Sampling-related.

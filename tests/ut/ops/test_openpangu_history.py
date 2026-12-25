@@ -17,7 +17,8 @@ def test_history(tmp_path):
     ledger.update(out, [ledger.load_run(run)])
     assert "INCOMPLETE" in (out / "PERFORMANCE.md").read_text()
     (run / "launch").write_text(
-        'vllm serve /model --additional-config {"openpangu_fuse_sink":true} --tensor-parallel-size 4'
+        'vllm serve /model --additional-config {"openpangu_fuse_sink":true,"openpangu_pack_block_tables":true} '
+        "--tensor-parallel-size 4"
     )
     (run / "command.json").write_text(
         json.dumps(
@@ -48,6 +49,8 @@ def test_history(tmp_path):
     with (out / "PERFORMANCE.csv").open(encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 1 and rows[0]["状态"] == "FAIL" and rows[0]["Ascend 推理"] == "c" * 40
+    assert rows[0]["满批块表合并配置"] == "开"
+    assert "满批块表合并配置" in (out / "PERFORMANCE.md").read_text()
     assert r"备注\|文字" in (out / "PERFORMANCE.md").read_text()
     with pytest.raises(ValueError):
         ledger.update(out, [dict(row, dataset="bad")])

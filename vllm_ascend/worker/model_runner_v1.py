@@ -3581,10 +3581,12 @@ class NPUModelRunner(GPUModelRunner):
                 blk_table = self.input_batch.block_table[kv_cache_gid]
                 slot_mapping = blk_table.slot_mapping.gpu[:num_tokens_padded]
                 blk_table_tensor = blk_table.get_device_tensor()[:num_reqs_padded]
-                # Fill unused with -1. Needed for reshape_and_cache in full cuda
-                # graph mode. `blk_table_tensor` -1 to match mamba PAD_SLOT_ID
-                slot_mapping[num_tokens:num_tokens_padded].fill_(-1)
-                blk_table_tensor[num_reqs:num_reqs_padded].fill_(0)
+                # A full decode graph has no tail. Avoid dispatching empty fills
+                # for every cache group. Token and row padding are independent.
+                if num_tokens < num_tokens_padded:
+                    slot_mapping[num_tokens:num_tokens_padded].fill_(-1)
+                if num_reqs < num_reqs_padded:
+                    blk_table_tensor[num_reqs:num_reqs_padded].fill_(0)
             return blk_table_tensor, slot_mapping
 
         block_table_gid_0, slot_mapping_gid_0 = _get_block_table_and_slot_mapping(0)
@@ -6191,6 +6193,11 @@ class NPUModelRunner(GPUModelRunner):
                 kernel_block_sizes=kernel_block_sizes,
                 max_num_blocks_per_req=max_num_blocks,
                 kv_cache_groups=kv_cache_config.kv_cache_groups,
+                pack_block_tables=(
+                    (self.vllm_config.additional_config or {}).get("openpangu_pack_block_tables", False)
+                    and not self.use_async_scheduling
+                    and getattr(self.model_config.hf_text_config, "model_type", None) == "openpangu_v2"
+                ),
                 cp_kv_cache_interleave_size=self.parallel_config.cp_kv_cache_interleave_size,
                 reasoning_config = getattr(self.vllm_config, "reasoning_config", None),
             )

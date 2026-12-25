@@ -137,6 +137,7 @@ def fields(record):
         "上下文": opt(f, "--max-model-len"),
         "显存利用率": opt(f, "--gpu-memory-utilization"),
         "预算": opt(f, "--max-num-batched-tokens"),
+        "满批块表合并配置": "开" if extra.get("openpangu_pack_block_tables") else "关" if f else "",
         "分块": "开" if "--enable-chunked-prefill" in f else "关",
         "异步": "关" if "--no-async-scheduling" in f else "开" if "--async-scheduling" in f else "默认",
         "KV写入": extra.get("openpangu_kv_store", "legacy" if f else ""),
@@ -192,7 +193,7 @@ def render(dest, records):
     for title, cols in [
         ("结果", "融合 状态 成功/计划 TTFT_ms TPOT_ms 输出_tok/s 接受率_% 尾循环"),
         ("分位数与排队", "TTFT_P95 TTFT_P99 TPOT_P95 TPOT_P99 排队_s 预填_s 峰值在途 抢占 命中_token"),
-        ("服务参数", "卡号 TP DP EP 上下文 显存利用率 预算 分块 异步 KV写入 前缀 MTP 图尺寸"),
+        ("服务参数", "卡号 TP DP EP 上下文 显存利用率 预算 分块 异步 KV写入 前缀 MTP 图尺寸 满批块表合并配置"),
         ("版本与备注", "UTC 端口 vLLM Ascend_推理 Ascend_压测 数据_SHA256 备注"),
     ]:
         names = ["运行"] + [c.replace("_", " ") for c in cols.split()]

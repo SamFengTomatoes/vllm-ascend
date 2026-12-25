@@ -340,6 +340,9 @@ class BlockTable:
 class MultiGroupBlockTable:
     """The BlockTables for each KV cache group."""
 
+    # Some backends (310P) override __init__ and inherit commit_block_table.
+    _packed_tables: CpuGpuBuffer | None = None
+
     def __init__(
         self,
         max_num_reqs: int,
@@ -353,6 +356,7 @@ class MultiGroupBlockTable:
         kernel_sizes: list[int] | None = None,
         cp_kv_cache_interleave_size: int = 1,
         kv_cache_groups: KVCacheGroupSpec = None,
+        pack_block_tables: bool = False,
     ) -> None:
         if kernel_sizes is None:
             kernel_sizes = [0] * len(block_sizes)
@@ -412,6 +416,10 @@ class MultiGroupBlockTable:
                 for block_size, kernel_size, max_num_blocks_per_req in zip(block_sizes, kernel_sizes, max_num_blocks)
             ]
 
+        # Finalize storage before slot-mapping kernels cache the device addresses.
+        if pack_block_tables and len(self.block_tables) > 1:
+            self._pack_uniform_tables(max_num_reqs, device, pin_memory)
+
         active_block_tables = [block_table for block_table in self.block_tables if not block_table.is_mamba_group]
         self._can_fuse_slot_mapping = len(active_block_tables) > 1 and all(
             block_table.dcp_world_size == 1 for block_table in active_block_tables
@@ -445,6 +453,28 @@ class MultiGroupBlockTable:
                 device=device,
             )
             self._fused_min_block_size = min(block_table.block_size for block_table in active_block_tables)
+
+    def _pack_uniform_tables(self, max_num_reqs: int, device: torch.device, pin_memory: bool) -> None:
+        """Give each group a fixed, contiguous slice of the same H2D transfer."""
+        shape = self.block_tables[0].block_table.cpu.shape
+        if shape[0] != max_num_reqs or any(
+            table.dcp_world_size != 1 or table.is_circular or table.block_table.cpu.shape != shape
+            for table in self.block_tables
+        ):
+            return
+
+        # Tables are still empty. Keep the CPU, NumPy and device views in sync
+        # so existing row operations and partial commits need no special cases.
+        with torch.inference_mode(False):
+            packed = CpuGpuBuffer(
+                len(self.block_tables), *shape, dtype=torch.int32, device=device, pin_memory=pin_memory
+            )
+            for i, table in enumerate(self.block_tables):
+                buffer = table.block_table
+                buffer.cpu = packed.cpu[i]
+                buffer.np = packed.np[i]
+                buffer.gpu = packed.gpu[i]
+        self._packed_tables = packed
 
     def append_row(self, block_ids: tuple[list[int], ...], row_idx: int) -> None:
         for i, block_table in enumerate(self.block_tables):
@@ -517,6 +547,11 @@ class MultiGroupBlockTable:
                 block_table.compute_slot_mapping_draft(req_indices, positions)
 
     def commit_block_table(self, num_reqs: int) -> None:
+        # Only a full batch forms one contiguous region across all groups.
+        packed = self._packed_tables
+        if packed is not None and num_reqs == packed.cpu.shape[1]:
+            packed.copy_to_gpu()
+            return
         for block_table in self.block_tables:
             block_table.commit_block_table(num_reqs)
 

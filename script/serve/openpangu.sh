@@ -26,6 +26,10 @@ elif [[ "$prefix_caching" != 0 ]]; then
     exit 2
 fi
 profiler=${NPUPROFILE:-0}
+profile_stack=${PROFILE_STACK:-0}
+[[ $profile_stack == 0 || ( $profile_stack == 1 && $profiler == 1 ) ]] || exit 2
+pack_tables=${PACK_BLOCK_TABLES:-1}
+[[ $pack_tables == 0 || $pack_tables == 1 ]] || exit 2
 [[ $profiler == 0 || $profiler == 1 ]] || exit 2
 [[ "$batch_tokens" == 512 || ( "$batch_tokens" =~ ^(2048|4096)$ && ( "$profile" == mtp || "$profile" == graph ) ) ]] || exit 2
 sink_fusion=${SINK_FUSION:-0}
@@ -59,9 +63,13 @@ case "$profile" in
         width=$((1 + draft))
         sizes="[$width,$((2 * width)),$((4 * width)),$((8 * width))]"
         extras+=(--compilation-config "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"cudagraph_capture_sizes\":$sizes}")
+        pack_arg=
+        if [[ $pack_tables == 1 && $profile == mtp && $async_scheduling == 0 ]]; then
+            pack_arg=',"openpangu_pack_block_tables":true'
+        fi
         sink_arg=
         if [[ $sink_fusion == 1 ]]; then sink_arg=',"openpangu_fuse_sink":true'; fi
-        extras+=(--additional-config "{\"openpangu_fuse_mhc\":true,\"openpangu_paged_mla\":true,\"openpangu_kv_store\":\"$kv_store\"${sink_arg}}")
+        extras+=(--additional-config "{\"openpangu_fuse_mhc\":true,\"openpangu_paged_mla\":true,\"openpangu_kv_store\":\"$kv_store\"${sink_arg}${pack_arg}}")
         ;;
     hc) extras+=(--enforce-eager --additional-config '{"openpangu_fuse_mhc":true}') ;;
     reference|trace)
@@ -72,7 +80,9 @@ case "$profile" in
         ;;
 esac
 if [[ $profiler == 1 ]]; then
-    extras+=(--profiler-config '{"profiler":"torch","torch_profiler_dir":"/project/logs/npu-profile","torch_profiler_with_stack":false,"ignore_frontend":true,"delay_iterations":2,"max_iterations":3}')
+    stack=false
+    if [[ $profile_stack == 1 ]]; then stack=true; fi
+    extras+=(--profiler-config '{"profiler":"torch","torch_profiler_dir":"/project/logs/npu-profile","torch_profiler_with_stack":'"$stack"',"ignore_frontend":true,"delay_iterations":2,"max_iterations":3}')
 fi
 command=(vllm serve "$model" --host 127.0.0.1 --port "$port" --served-model-name "$name"
     --tensor-parallel-size "$tp" --data-parallel-size "$((4 / tp))" --enable-expert-parallel
