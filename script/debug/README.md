@@ -185,3 +185,17 @@ python3 src/vllm-ascend/script/debug/record_8k.py logs/novel-dev.*
 在前缀开关关闭、PREFIX_CACHING=1 MOME_MODE=all 的两次独立冷启动上分别运行 probe_internal_prefix.py --mode cold --out /project/logs/cold.jsonl 和 probe_internal_prefix.py --mode internal --out /project/logs/internal.jsonl --baseline /project/logs/cold.jsonl。可在第三次独立冷启动上使用 --mode boundary 作为等边界对照。--port 指定端口。internal 先发一个 4096 token 种子，再并发两个分叉，逐条核实 128、256、2048、3968 的命中和输出 ID。以上均为功能检查。
 
 probe_prefix_replay.py --port 18082 --out /project/logs/独立文件名.jsonl 在同一个 all 服务中对每组使用独立 cache_salt。每个长度单独比较冷算、刚好到达边界后续算、4096 长前缀中间分叉，保存原文、token、命中和前五名 logprobs。共 4 组功能用例，每组含两次独立种子请求，不计入性能测试。任一命中或 token 异常退出非零。
+
+## 异步与融合组合测量
+
+run_8k.sh 接受显式同步或异步配置。组合实验使用项目分支内的融合代码和 /project/runtime。先核实服务日志和启动配置，再执行同一 dev 命令。记录融合路径、异步、KV 写入和实际推理版本。
+
+
+在宿主机核对 4–7 卡全空闲、容器设备映射和健康状态。容器内使用与启动器一致的 CANN 自定义算子环境，ASCEND_VISIBLE_DEVICES=4,5,6,7 和 PYTHONPATH=/project/runtime，在 /project/src/vllm-ascend 下执行以下命令。
+
+```bash
+python3 -m pytest --noconftest --import-mode=importlib -q tests/ut/ops/test_openpangu_sink.py
+python3 -u script/debug/probe_sink_ab.py
+```
+
+探针用固定种子生成输入，调用真实 SFA 后固定输出与统计量，仅计 sink 合并及 V 投影。对 12 和 24 头分别测 4、8、16、32 token 的图回放，按轮次交替顺序，记录每个形状的误差、耗时样本与中位数。算子计时不计入服务验收。随后使用同一份真实续写数据做完整服务对照。

@@ -39,14 +39,20 @@ pid=$(cat "logs/openpangu-$port.pid")
 [[ "$pid" =~ ^[1-9][0-9]*$ ]]
 tr '\0' ' ' < "/proc/$pid/cmdline" > "$out/launch"
 for option in 'vllm serve' '--max-model-len 131072' '--max-num-seqs 8' '--gpu-memory-utilization 0.85' \
-              '--port '"$port" '--quantization ascend' '--no-async-scheduling' '"num_speculative_tokens":3' '[4,8,16,32]' \
+              '--port '"$port" '--quantization ascend' '"num_speculative_tokens":3' '[4,8,16,32]' \
               '--enable-expert-parallel' 'FULL_DECODE_ONLY' '--enable-chunked-prefill' 'openpangu-flash'; do
     grep -Fq -- "$option" "$out/launch" || { echo "Mismatch: $option"; exit 2; }
 done
+# Accept either explicit mode, never a fallback to an unspecified default.
+if [[ $(tr ' ' '\n' < "$out/launch" | grep -Ec '^--(no-)?async-scheduling$') != 1 ]]; then exit 2; fi
 if grep -Eq -- '--profiler-config|--enforce-eager' "$out/launch"; then exit 2; fi
 for repo in src/vllm src/vllm-ascend; do git -C "$repo" rev-parse HEAD; done > "$out/versions"
 if grep -q 'openpangu_fuse_sink.*true' "$out/launch"; then
-    git -C src/vllm-ascend rev-parse refs/heads/proj/openpangu2-flash-910b4-sink-ab >> "$out/versions"
+    # Resolve the source selected by the service, not the old experimental branch.
+    src=$(readlink -f runtime/vllm_ascend/ops/openpangu_paged.py)
+    [[ "$src" == /project/src/vllm-ascend/vllm_ascend/ops/openpangu_paged.py ]]
+    git -C "$(dirname "$src")" rev-parse HEAD >> "$out/versions"
+    grep -F 'OpenPangu sink path=' "logs/openpangu-$port.log" > "$out/sink_paths.txt" || true
 fi
 vllm --version >> "$out/versions" 2>&1
 sha256sum "$p" "$dir/run_8k.sh" "$data"/{manifest.json,requests.jsonl,warmup.json} > "$out/checksums"

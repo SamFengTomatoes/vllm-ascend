@@ -28,6 +28,12 @@ fi
 profiler=${NPUPROFILE:-0}
 [[ $profiler == 0 || $profiler == 1 ]] || exit 2
 [[ "$batch_tokens" == 512 || ( "$batch_tokens" =~ ^(2048|4096)$ && ( "$profile" == mtp || "$profile" == graph ) ) ]] || exit 2
+sink_fusion=${SINK_FUSION:-0}
+async_scheduling=${ASYNC_SCHEDULING:-0}
+[[ $sink_fusion == 0 || ( $sink_fusion == 1 && $profile == mtp ) ]] || exit 2
+[[ $async_scheduling == 0 || $async_scheduling == 1 ]] || exit 2
+scheduler=--no-async-scheduling
+if [[ $async_scheduling == 1 ]]; then scheduler=--async-scheduling; fi
 kv_store=${KV_STORE:-paired}
 [[ $kv_store == paired || $kv_store == legacy ]] || exit 2
 [[ $profile == trace || $profile == reference || $profile == hc || $profile == graph || $profile == mtp ]] || exit 2
@@ -53,7 +59,9 @@ case "$profile" in
         width=$((1 + draft))
         sizes="[$width,$((2 * width)),$((4 * width)),$((8 * width))]"
         extras+=(--compilation-config "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"cudagraph_capture_sizes\":$sizes}")
-        extras+=(--additional-config "{\"openpangu_fuse_mhc\":true,\"openpangu_paged_mla\":true,\"openpangu_kv_store\":\"$kv_store\"}")
+        sink_arg=
+        if [[ $sink_fusion == 1 ]]; then sink_arg=',"openpangu_fuse_sink":true'; fi
+        extras+=(--additional-config "{\"openpangu_fuse_mhc\":true,\"openpangu_paged_mla\":true,\"openpangu_kv_store\":\"$kv_store\"${sink_arg}}")
         ;;
     hc) extras+=(--enforce-eager --additional-config '{"openpangu_fuse_mhc":true}') ;;
     reference|trace)
@@ -71,7 +79,7 @@ command=(vllm serve "$model" --host 127.0.0.1 --port "$port" --served-model-name
     --trust-remote-code --quantization ascend --dtype bfloat16
     --enable-chunked-prefill "${prefix_args[@]}" --max-model-len "$length"
     --max-num-batched-tokens "$batch" --max-num-seqs "$seqs" --gpu-memory-utilization 0.85
-    --no-async-scheduling --generation-config vllm "${extras[@]}")
+    "$scheduler" --generation-config vllm "${extras[@]}")
 if [[ ${1:-} == config ]]; then
     printf '%q ' "${command[@]}"
     printf '\n'

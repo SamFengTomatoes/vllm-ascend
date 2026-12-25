@@ -62,6 +62,15 @@ def main():
         full = argv(TP=tp, PREFIX_CACHING="1", MOME_MODE="all")
         assert arg(full, "--mamba-cache-mode") == "all"
         assert arg(full, "--mamba-block-size") == arg(full, "--block-size") == "128"
+        for mode in ("paired", "legacy"):
+            combo = argv(
+                TP=tp, PREFIX_CACHING="1", MOME_MODE="all", KV_STORE=mode, SINK_FUSION="1", ASYNC_SCHEDULING="1"
+            )
+            assert combo.count("--async-scheduling") == 1 and "--no-async-scheduling" not in combo
+            extra = json.loads(arg(combo, "--additional-config"))
+            assert extra["openpangu_fuse_sink"] and extra["openpangu_kv_store"] == mode
+            assert arg(combo, "--compilation-config") == arg(a, "--compilation-config")
+            assert arg(combo, "--mamba-cache-mode") == "all"
         b = argv(profiler=True, TP=tp)
         assert b[:-2] == a
         assert json.loads(arg(b, "--profiler-config"))["max_iterations"] == 3
@@ -79,6 +88,9 @@ def main():
         {"BATCH_TOKENS": "4097"},
         {"KV_STORE": "bad"},
         {"TP": "3"},
+        {"SINK_FUSION": "2"},
+        {"SINK_FUSION": "1", "PROFILE": "graph"},
+        {"ASYNC_SCHEDULING": "2"},
         {"PREFIX_CACHING": "yes"},
         {"MOME_MODE": "all"},
         {"PREFIX_CACHING": "1", "MOME_MODE": "wrong"},
