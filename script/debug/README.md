@@ -4,7 +4,7 @@
 
 ## 1. 生成质量与压测
 
-性能验收使用 [真实续写 8K/8K](#novels)。bench_pilot.sh 和 run_bs8_full.sh 仅供历史合成负载复现。
+性能对比统一使用 [perf/bench.sh](../perf/README.md)。本节的 [真实续写 8K/8K](#novels) 用于续写场景和历史登记，bench_pilot.sh 和 run_bs8_full.sh 仅供历史合成负载复现。
 
 正式服务健康后执行。开发单批 8 条，需观察补位时显式改为 16 条短请求。probe_natural.py 逐条落盘问题、答案、token ID 和结束原因，末行给出本轮接受与草稿 token 数。随机输入、贪心和忽略 EOS 容易出现循环，不能用合成接受率代表自然对话。
 
