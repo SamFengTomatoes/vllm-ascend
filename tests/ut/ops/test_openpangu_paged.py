@@ -27,6 +27,20 @@ def test_overlay():
         assert s[1].eq(3).all()
 
 
+def test_store_unique_matches_scatter():
+    import vllm_ascend.ops.openpangu_paged as paged
+
+    plane_a = torch.zeros(16, 128, 1, 512, dtype=torch.bfloat16, device="npu")
+    plane_b = torch.zeros_like(plane_a)
+    # A prefill chunk lands on contiguous slots; another request shares the batch.
+    slots = torch.cat([torch.arange(1024, 1024 + 300), torch.tensor([7, 1500, 2000])]).to(torch.int32).npu()
+    rows = torch.randn(slots.numel(), 512, dtype=torch.bfloat16, device="npu")
+    paged._store(plane_a, slots, rows)
+    paged._store_unique(plane_b, slots, rows)
+    torch.npu.synchronize()
+    assert torch.equal(plane_a, plane_b)
+
+
 def test_decode_recycle_and_padding():
     base = torch.randn(6, 7, 16)
     state = base[:, 2:4]
