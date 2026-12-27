@@ -1,5 +1,7 @@
 # 短测、采集和离线分析
 
+[openPangu 异步 MTP 首层 NaN 排查](MTP_NAN.md) · [BF16 四点探针](probe_mtp_boundary.py) · CPU 自检、内网接线、三组对照和故障判读。
+
 使用 [正式启动说明](../serve/README.md) 的项目布局。调测工具按 4–7 卡、18082 端口和默认权重路径编写。仅在本项目的容器中发送请求。下列宿主机命令从项目根执行。
 
 ## 1. 生成质量与压测
@@ -193,7 +195,6 @@ probe_prefix_replay.py --port 18082 --out /project/logs/独立文件名.jsonl �
 ## 异步与融合组合测量
 
 run_8k.sh 接受显式同步或异步配置。组合实验使用项目分支内的融合代码和 /project/runtime。先核实服务日志和启动配置，再执行同一 dev 命令。记录融合路径、异步、KV 写入和实际推理版本。
-
 
 在宿主机核对 4–7 卡全空闲、容器设备映射和健康状态。容器内使用与启动器一致的 CANN 自定义算子环境，ASCEND_VISIBLE_DEVICES=4,5,6,7 和 PYTHONPATH=/project/runtime，在 /project/src/vllm-ascend 下执行以下命令。
 
