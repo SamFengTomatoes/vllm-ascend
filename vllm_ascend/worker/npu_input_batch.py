@@ -63,6 +63,7 @@ class NPUInputBatch(InputBatch):
         use_replayssm: bool = False,
         slot_mapping_modes: list | None = None,
         pack_block_tables: bool = False,
+        partition_block_tables: bool = False,
     ):
         self.use_replayssm = use_replayssm
         self.slot_mapping_modes = slot_mapping_modes
@@ -143,6 +144,7 @@ class NPUInputBatch(InputBatch):
             cp_kv_cache_interleave_size=cp_kv_cache_interleave_size,
             kv_cache_groups=kv_cache_groups,
             pack_block_tables=pack_block_tables,
+            partition_block_tables=partition_block_tables,
         )
 
         # Sampling-related.

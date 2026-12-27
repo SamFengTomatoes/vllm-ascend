@@ -83,6 +83,7 @@ from vllm.v1.kv_cache_interface import (
     KVCacheGroupSpec,
     KVCacheSpec,
     MambaSpec,
+    SlidingWindowSpec,
     UniformTypeKVCacheSpecs,
 )
 from vllm.v1.outputs import (
@@ -127,7 +128,11 @@ from vllm_ascend.attention.attention_c8_mxfp import (
     mxfp_cache_spec,
     mxfp_cache_views_for_spec,
 )
-from vllm_ascend.attention.attention_v1 import AscendAttentionBackend, AscendAttentionState
+from vllm_ascend.attention.attention_v1 import (
+    AscendAttentionBackend,
+    AscendAttentionMetadataBuilder,
+    AscendAttentionState,
+)
 from vllm_ascend.attention.context_parallel.dsa_cp import AscendDSACPMetadataBuilder
 from vllm_ascend.attention.context_parallel.sfa_cp import AscendSFADCPMetadataBuilder
 from vllm_ascend.attention.dsa_v1 import AscendDSAMetadataBuilder
@@ -3713,6 +3718,30 @@ class NPUModelRunner(GPUModelRunner):
             cm_base.num_logits_indices = logits_indices.size(0)
             cm_base.logits_indices_padded = self._prepare_kv_sharing_fast_prefill(logits_indices)
 
+        # Scope reuse to one synchronous Target invocation. Draft builders,
+        # capture, eager execution and padded batches retain the original path.
+        extra = getattr(getattr(self, "vllm_config", None), "additional_config", None)
+        share_decode = (
+            isinstance(extra, dict)
+            and extra.get("openpangu_share_decode_metadata", False)
+            and extra.get("openpangu_paged_mla", False)
+            and getattr(self.model_config.hf_text_config, "model_type", None) == "openpangu_v2"
+            and not self.use_async_scheduling
+            and not self.use_dcp
+            and not offload_dummy
+            and not for_cudagraph_capture
+            and cudagraph_runtime_mode == CUDAGraphMode.FULL
+            and ubatch_slices is None
+            and not self.sparse_kv_offload_enabled
+            and self.uniform_decode_query_len == 4
+            and num_reqs == num_reqs_padded == self.max_num_reqs
+            and max_query_len == self.uniform_decode_query_len
+            and num_tokens == num_tokens_padded == num_reqs * max_query_len
+            and self.speculative_config is not None
+            and not self.speculative_config.parallel_drafting
+        )
+        decode_template = None
+
         def _build_attn_group_metadata(
             kv_cache_gid: int,
             attn_gid: int,
@@ -3722,6 +3751,7 @@ class NPUModelRunner(GPUModelRunner):
             common_v41_batch_metadata: dict,
             ubid: int | None = None,
         ) -> None:
+            nonlocal decode_template
             attn_group = self.attn_groups[kv_cache_gid][attn_gid]
             builder = attn_group.get_metadata_builder(ubid or 0)
             is_gdn_noop = skip_gdn_state_update and isinstance(
@@ -3789,7 +3819,29 @@ class NPUModelRunner(GPUModelRunner):
                     common_v41_batch_metadata=common_v41_batch_metadata,
                     full_graph_mode=cudagraph_runtime_mode == CUDAGraphMode.FULL,
                 )
-            if (for_cudagraph_capture
+            if (
+                share_decode
+                and type(builder) is AscendAttentionMetadataBuilder
+                and type(builder.kv_cache_spec) in (FullAttentionSpec, SlidingWindowSpec)
+                and not builder.pcp_enabled
+                and device_metadata_provider is None
+                and not cascade_attn_prefix_len
+            ):
+                if decode_template is None:
+                    decode_template = builder.build(0, common_attn_metadata)
+                    attn_metadata_i = decode_template
+                else:
+                    # Keep the first builder's CPU-derived boundaries, including
+                    # the separate persistent device views. Never share scratch.
+                    attn_metadata_i = replace(
+                        decode_template,
+                        block_tables=common_attn_metadata.block_table_tensor,
+                        slot_mapping=common_attn_metadata.slot_mapping[:num_tokens],
+                        seq_lens_list=decode_template.seq_lens_list.copy(),
+                        actual_seq_lengths_q=decode_template.actual_seq_lengths_q.copy(),
+                        qfa_metadata_cache={},
+                    )
+            elif (for_cudagraph_capture
                     and not isinstance(builder, (
                         AscendDSAMetadataBuilder,
                         AscendDSACPMetadataBuilder,
@@ -6193,6 +6245,10 @@ class NPUModelRunner(GPUModelRunner):
                 kernel_block_sizes=kernel_block_sizes,
                 max_num_blocks_per_req=max_num_blocks,
                 kv_cache_groups=kv_cache_config.kv_cache_groups,
+                partition_block_tables=(
+                    isinstance(getattr(self.vllm_config, "additional_config", None), dict)
+                    and self.vllm_config.additional_config.get("openpangu_partition_block_tables", False)
+                ),
                 pack_block_tables=(
                     isinstance(getattr(self.vllm_config, "additional_config", None), dict)
                     and self.vllm_config.additional_config.get("openpangu_pack_block_tables", False)

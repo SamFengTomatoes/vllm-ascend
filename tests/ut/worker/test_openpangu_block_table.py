@@ -12,7 +12,7 @@ from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheGroupSpec, Mamb
 from vllm_ascend.worker import block_table as bt
 
 
-def make_tables(pack=True, widths=(1024,) * 34, dcp=1):
+def make_tables(pack=True, widths=(1024,) * 34, dcp=1, partition=False):
     attention = FullAttentionSpec(block_size=128, num_kv_heads=1, head_size=352, dtype=torch.bfloat16)
     state = MambaSpec(
         block_size=128,
@@ -35,6 +35,7 @@ def make_tables(pack=True, widths=(1024,) * 34, dcp=1):
             num_speculative_tokens=3,
             kv_cache_groups=groups,
             pack_block_tables=pack,
+            partition_block_tables=partition,
         )
 
 
@@ -94,3 +95,41 @@ def test_ineligible_layout_keeps_individual_tables(options):
     tables.commit_block_table(8)
     for i, table in enumerate(tables.block_tables):
         assert table.get_device_tensor()[0, 0] == i + 1
+
+
+@pytest.mark.parametrize(
+    "partition,pack,dcp,expected", [(True, True, 1, 2), (False, True, 1, 0), (True, False, 1, 0), (True, True, 2, 0)]
+)
+def test_partition_views(partition, pack, dcp, expected):
+    widths = (1024,) * 17 + (1,) * 17
+    tables = make_tables(pack, widths, dcp, partition)
+    assert tables._packed_tables is None
+    assert len(tables._table_partitions) == expected
+    if dcp != 1:
+        return
+    addresses = [t.get_device_tensor().data_ptr() for t in tables.block_tables]
+    assert tables._fused_block_table_addrs.tolist() == addresses[:17]
+    for step, n in enumerate((8, 7, 8)):
+        for row in range(8):
+            tables.add_row(tuple([step * 1000 + row * 100 + i] for i in range(34)), row)
+        tables.commit_block_table(n)
+        for i, table in enumerate(tables.block_tables):
+            view = table.get_device_tensor()
+            assert view.data_ptr() == addresses[i]
+            assert view.shape == (8, widths[i])
+            assert torch.equal(view[:n], table.get_cpu_tensor()[:n])
+            if n == 7:
+                assert view[7, 0] == 700 + i
+
+
+def test_partition_rejects_incompatible_columns():
+    for widths in ((1024,) * 17 + (2,) * 17, (1024,) * 16 + (512,) + (1,) * 17):
+        assert not make_tables(widths=widths, partition=True)._table_partitions
+
+
+def test_subclass_without_parent_init_can_commit():
+    tables = object.__new__(bt.MultiGroupBlockTable)
+    calls = []
+    tables.block_tables = [SimpleNamespace(commit_block_table=calls.append)]
+    tables.commit_block_table(7)
+    assert calls == [7]

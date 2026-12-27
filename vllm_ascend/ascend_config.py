@@ -580,6 +580,8 @@ class AscendConfig:
     openpangu_paged_mla: bool = False
     openpangu_fuse_sink: bool = False
     openpangu_pack_block_tables: bool = False
+    openpangu_partition_block_tables: bool = False
+    openpangu_share_decode_metadata: bool = False
     openpangu_kv_store: Literal["legacy", "paired"] = "legacy"
     sfa_dcp_force_tmajor_restore: bool = False
     enable_force_eplb: bool = False

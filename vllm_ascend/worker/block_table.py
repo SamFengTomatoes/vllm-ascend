@@ -342,6 +342,7 @@ class MultiGroupBlockTable:
 
     # Some backends (310P) override __init__ and inherit commit_block_table.
     _packed_tables: CpuGpuBuffer | None = None
+    _table_partitions: tuple[CpuGpuBuffer, ...] = ()
 
     def __init__(
         self,
@@ -357,6 +358,7 @@ class MultiGroupBlockTable:
         cp_kv_cache_interleave_size: int = 1,
         kv_cache_groups: KVCacheGroupSpec = None,
         pack_block_tables: bool = False,
+        partition_block_tables: bool = False,
     ) -> None:
         if kernel_sizes is None:
             kernel_sizes = [0] * len(block_sizes)
@@ -419,6 +421,8 @@ class MultiGroupBlockTable:
         # Finalize storage before slot-mapping kernels cache the device addresses.
         if pack_block_tables and len(self.block_tables) > 1:
             self._pack_uniform_tables(max_num_reqs, device, pin_memory)
+            if partition_block_tables and self._packed_tables is None:
+                self._pack_state_and_attention(max_num_reqs, device, pin_memory)
 
         active_block_tables = [block_table for block_table in self.block_tables if not block_table.is_mamba_group]
         self._can_fuse_slot_mapping = len(active_block_tables) > 1 and all(
@@ -463,18 +467,40 @@ class MultiGroupBlockTable:
         ):
             return
 
+        self._packed_tables = self._pack_group(self.block_tables, device, pin_memory)
+
+    def _pack_state_and_attention(self, rows: int, device: torch.device, pin_memory: bool) -> None:
+        # Prefix off: each request has one state block and many attention blocks.
+        # Keep every group's original stride and row capacity, including on shrink.
+        states = [t for t in self.block_tables if t.is_mamba_group]
+        attention = [t for t in self.block_tables if not t.is_mamba_group]
+        if not states or not attention or len(self.block_tables) <= 2:
+            return
+        if any(t.dcp_world_size != 1 or t.is_circular for t in self.block_tables):
+            return
+        if any(t.block_table.cpu.shape != (rows, 1) for t in states):
+            return
+        shape = attention[0].block_table.cpu.shape
+        if shape[0] != rows or any(t.block_table.cpu.shape != shape for t in attention):
+            return
+        self._table_partitions = (
+            self._pack_group(attention, device, pin_memory),
+            self._pack_group(states, device, pin_memory),
+        )
+
+    @staticmethod
+    def _pack_group(tables: list[BlockTable], device: torch.device, pin_memory: bool) -> CpuGpuBuffer:
+        shape = tables[0].block_table.cpu.shape
         # Tables are still empty. Keep the CPU, NumPy and device views in sync
         # so existing row operations and partial commits need no special cases.
         with torch.inference_mode(False):
-            packed = CpuGpuBuffer(
-                len(self.block_tables), *shape, dtype=torch.int32, device=device, pin_memory=pin_memory
-            )
-            for i, table in enumerate(self.block_tables):
+            packed = CpuGpuBuffer(len(tables), *shape, dtype=torch.int32, device=device, pin_memory=pin_memory)
+            for i, table in enumerate(tables):
                 buffer = table.block_table
                 buffer.cpu = packed.cpu[i]
                 buffer.np = packed.np[i]
                 buffer.gpu = packed.gpu[i]
-        self._packed_tables = packed
+        return packed
 
     def append_row(self, block_ids: tuple[list[int], ...], row_idx: int) -> None:
         for i, block_table in enumerate(self.block_tables):
@@ -551,6 +577,10 @@ class MultiGroupBlockTable:
         packed = self._packed_tables
         if packed is not None and num_reqs == packed.cpu.shape[1]:
             packed.copy_to_gpu()
+            return
+        if self._table_partitions and num_reqs == self._table_partitions[0].cpu.shape[1]:
+            for partition in self._table_partitions:
+                partition.copy_to_gpu()
             return
         for block_table in self.block_tables:
             block_table.commit_block_table(num_reqs)
