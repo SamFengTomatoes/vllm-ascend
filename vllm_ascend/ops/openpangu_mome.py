@@ -69,7 +69,7 @@ def openpangu_mome(
     return x + filtered
 
 
-def register_openpangu_mome(*, fuse_mhc: bool = False):
+def register_openpangu_mome(*, fuse_mhc: bool = False, omni_mhc: bool = False):
     from vllm.model_executor.models.openpangu_v2 import OpenPanguSlotConv
 
     @OpenPanguSlotConv.register_oot
@@ -104,6 +104,9 @@ def register_openpangu_mome(*, fuse_mhc: bool = False):
 
         @OpenPanguBlockMHC.register_oot
         class AscendOpenPanguBlockMHC(OpenPanguBlockMHC):
+            if omni_mhc:
+                from vllm_ascend.ops.openpangu_omni_mhc import try_mega_mhc as try_post_pre
+
             def forward(self, streams):
                 if self.streams != 4 or streams.dtype != torch.bfloat16:
                     return super().forward(streams)

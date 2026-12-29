@@ -34,6 +34,28 @@ pack_tables=${PACK_BLOCK_TABLES:-1}
 [[ "$batch_tokens" == 512 || ( "$batch_tokens" =~ ^(2048|4096)$ && ( "$profile" == mtp || "$profile" == graph ) ) ]] || exit 2
 sink_fusion=${SINK_FUSION:-0}
 async_scheduling=${ASYNC_SCHEDULING:-0}
+omni_fia=${OMNI_FIA:-0}
+omni_mhc=${OMNI_MHC:-0}
+share_rope=${SHARE_PREFILL_ROPE:-0}
+omni_root=
+opt_args=
+for flag in "$omni_fia" "$omni_mhc" "$share_rope"; do
+    [[ $flag == 0 || $flag == 1 ]] || exit 2
+done
+if [[ $omni_fia == 1 ]]; then opt_args+=',"openpangu_omni_fia":true'; fi
+if [[ $omni_mhc == 1 ]]; then opt_args+=',"openpangu_omni_mhc":true'; fi
+if [[ $share_rope == 1 ]]; then opt_args+=',"openpangu_share_prefill_rope":true'; fi
+if [[ -n $opt_args && ( $profile != mtp || $tp != 4 ) ]]; then
+    echo "OmniInfer experiments require PROFILE=mtp TP=4" >&2
+    exit 2
+fi
+if [[ $omni_fia == 1 || $omni_mhc == 1 ]]; then
+    omni_root=${OMNI_ROOT:-}
+    if [[ -n $omni_root && ( $omni_root != /* || $omni_root == *:* || /$omni_root/ == */../* ) ]]; then
+        echo "OMNI_ROOT must be an absolute container path without ':' or '..' components" >&2
+        exit 2
+    fi
+fi
 [[ $sink_fusion == 0 || ( $sink_fusion == 1 && $profile == mtp ) ]] || exit 2
 [[ $async_scheduling == 0 || $async_scheduling == 1 ]] || exit 2
 scheduler=--no-async-scheduling
@@ -71,7 +93,7 @@ case "$profile" in
         fi
         sink_arg=
         if [[ $sink_fusion == 1 ]]; then sink_arg=',"openpangu_fuse_sink":true'; fi
-        extras+=(--additional-config "{\"openpangu_fuse_mhc\":true,\"openpangu_paged_mla\":true,\"openpangu_kv_store\":\"$kv_store\"${sink_arg}${pack_arg}}")
+        extras+=(--additional-config "{\"openpangu_fuse_mhc\":true,\"openpangu_paged_mla\":true,\"openpangu_kv_store\":\"$kv_store\"${sink_arg}${pack_arg}${opt_args}}")
         ;;
     hc) extras+=(--enforce-eager --additional-config '{"openpangu_fuse_mhc":true}') ;;
     reference|trace)
@@ -137,11 +159,25 @@ with urlopen(base + "/v1/models", timeout=10) as response:
 print("openpangu-flash ready")
 ' "$port"
 }
-start() {
+check_sources() {
+    local branch repo
+    branch=$(git -C src/vllm branch --show-current)
+    if [[ $branch != feat/openpangu-omniinfer && ( -n $opt_args || $branch != proj/openpangu2-flash-910b4 ) ]]; then
+        echo "Unexpected source branch for selected optimizations: $branch" >&2
+        return 1
+    fi
     for repo in src/vllm src/vllm-ascend; do
-        [[ "$(git -C "$repo" branch --show-current)" == proj/openpangu2-flash-910b4 ]]
+        [[ "$(git -C "$repo" branch --show-current)" == "$branch" ]]
         git -C "$repo" rev-parse --short HEAD
     done
+    if [[ -n $omni_root ]]; then
+        "${run[@]}" bash -ec '
+            test -d "$1/pta/omni_custom_ops"
+            test -r "$1/opp/vendors/omni_custom_transformer/op_api/lib/libcust_opapi.so"
+        ' _ "$omni_root" || { echo "Incomplete Omni runtime at $omni_root" >&2; return 1; }
+    fi
+}
+start() {
     mkdir -p logs cache/vllm
     IFS=, read -r -a ids <<< "$cards"
     expected=$(printf '/dev/davinci%s\n' "${ids[@]}" | sort -u)
@@ -179,7 +215,8 @@ with socket.socket() as sock:
         logfile=$2
         profile=$3
         profiler=$4
-        shift 4
+        omni_root=$5
+        shift 5
         exec >>"$logfile" 2>&1
         date -u
         export PYTHONPATH="/project/runtime:${PYTHONPATH:-}"
@@ -191,19 +228,25 @@ with socket.socket() as sock:
         elif [[ $profile != reference ]]; then
             vendor=/vllm-workspace/vllm-ascend/vllm_ascend/_cann_ops_custom/vendors/custom_transformer
             test -f "$vendor/op_api/lib/libcust_opapi.so"
+            if [[ -n $omni_root ]]; then
+                omni="$omni_root/opp/vendors/omni_custom_transformer"
+                export PYTHONPATH="$omni_root/pta:$PYTHONPATH"
+                export ASCEND_CUSTOM_OPP_PATH="$omni${ASCEND_CUSTOM_OPP_PATH:+:$ASCEND_CUSTOM_OPP_PATH}"
+                export LD_LIBRARY_PATH="$omni/op_api/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            fi
             export ASCEND_CUSTOM_OPP_PATH="$vendor${ASCEND_CUSTOM_OPP_PATH:+:$ASCEND_CUSTOM_OPP_PATH}"
             export LD_LIBRARY_PATH="$vendor/op_api/lib:${LD_LIBRARY_PATH:-}"
         fi
         if [[ $profiler == 1 ]]; then mkdir -p /project/logs/npu-profile; fi
         echo "$$" >"$pidfile"
         exec "$@"
-    ' _ "$pidfile" "$logfile" "$profile" "$profiler" "${command[@]}"
+    ' _ "$pidfile" "$logfile" "$profile" "$profiler" "$omni_root" "${command[@]}"
     echo "Startup requested. See $root/logs/openpangu-$port.log"
 }
 case "${1:-}" in
-    start) start ;;
+    start) check_sources; start ;;
     health) health ;;
     stop) status stop ;;
-    restart) status stop; start ;;
+    restart) check_sources; status stop; start ;;
     *) echo "Usage: bash openpangu.sh {config|start|health|stop|restart}" >&2; exit 2 ;;
 esac

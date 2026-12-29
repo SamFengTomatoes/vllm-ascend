@@ -4,7 +4,7 @@
 
 在已配置的 910B4 Linux 宿主机执行。需要 Bash、timeout、npu-smi、Git、Docker，以及运行中的 vLLM Ascend 0.30.0 容器。容器内需要 bash、ps、Python、torch_npu、CANN 和镜像提供的 custom_transformer 算子库。模型仅监听容器内 127.0.0.1，服务名 openpangu-flash。仅加载已核验的权重和 tokenizer，启动参数包含 --trust-remote-code。
 
-将项目根挂载到容器 /project。src/vllm 和 src/vllm-ascend 都应切到 proj/openpangu2-flash-910b4，容器 /project/runtime 应能导入这两个工作树的 Python 源码和匹配的二进制。基线 vLLM 09cbd19d21，Ascend 082aeda5a7。模型目录需包含 model.safetensors.index.json 和 quant_model_description.json。
+将项目根挂载到容器 /project。src/vllm 和 src/vllm-ascend 应同为 proj/openpangu2-flash-910b4 或同为 feat/openpangu-omniinfer，开启下述三项实验时必须同为后者，容器 /project/runtime 应能导入这两个工作树的 Python 源码和匹配的二进制。基线 vLLM 09cbd19d21，Ascend 082aeda5a7。模型目录需包含 model.safetensors.index.json 和 quant_model_description.json。
 
 ## 启动
 
@@ -39,6 +39,10 @@ start 仅提交启动请求。health 核实 PID、/health 与 /v1/models，预�
 | MOME_MODE | align 默认保留调度步尾状态。PREFIX_CACHING=1 MOME_MODE=all 使用逐块快照，必须同步 vLLM 项目分支，核对日志中块长 128、容量和实际命中 |
 | ASYNC_SCHEDULING | 0 同步（默认），1 显式请求异步调度，检查引擎日志确认 |
 | SINK_FUSION | 0 关闭（默认），1 使用同一工作树中的 MTP Decode Sink 融合，实际路径在单独采集的设备 trace 中核验 |
+| OMNI_FIA | 0 默认关闭，1 在主干 SWA512 满规格图上尝试 FIA Sink，要求 128K、页长 128、32 个图内 token、12 个本地头 |
+| OMNI_MHC | 0 默认关闭，1 尝试同层 Mega mHC 与 20 轮 Sinkhorn，保留原有 mHC 开关 |
+| SHARE_PREFILL_ROPE | 0 默认关闭，1 在同一次纯预填前向中复用 RoPE 行，无需 Omni 算子包 |
+| OMNI_ROOT | 默认空，沿用容器中已配置的依赖。启用 OMNI_FIA 或 OMNI_MHC 时可设为容器内的 runtime03 绝对路径，不含冒号或上级目录分量 |
 | KV_STORE | paired 对真实预填同时写 latent 和 RoPE，legacy 使用逐平面写入。图回放始终使用旧路径 |
 | BATCH_TOKENS | mtp 和 graph 双拓扑默认 4096，可传 2048 或 512。其余配置传 512。reference、trace 实际使用 256、2 个请求，其他模式最多 8 个请求 |
 | MAX_LEN | 131072，单请求输入输出合计上限，可设 256 至 131072 |
@@ -69,3 +73,18 @@ export PROFILE=mtp TP=4 SINK_FUSION=1 ASYNC_SCHEDULING=0 KV_STORE=paired PACK_BL
 export PREFIX_CACHING=1 MOME_MODE=all BATCH_TOKENS=4096
 bash src/vllm-ascend/script/serve/openpangu.sh config
 ```
+
+## OmniInfer 分支实验
+
+三个实验开关均要求 PROFILE=mtp、TP=4，沿用三枚草稿、四卡和原有调度设置。先在同一分支关闭三个开关取基线，再单独启用每项。下例只预览组合参数。config 仅显示 vLLM 命令，不访问容器或验证文件。
+
+```bash
+export PROFILE=mtp TP=4 MAX_LEN=131072 BATCH_TOKENS=4096 ASYNC_SCHEDULING=0
+export OMNI_ROOT=/project/runtime03  # 按容器内已挂载的实际位置修改
+export OMNI_FIA=1 OMNI_MHC=1 SHARE_PREFILL_ROPE=1
+bash "$launcher" config
+```
+
+确认分支和卡空闲后沿用前述 start、health 流程。若提供 OMNI_ROOT，启动和重启前检查 `pta/omni_custom_ops` 以及 `opp/vendors/omni_custom_transformer/op_api/lib/libcust_opapi.so`。先保留镜像 custom_transformer，再加入 Omni 的 OPP 和 op_api/lib。PTA 路径只对服务进程及其子进程生效。不会自动下载或安装。运行时必须与设备、CANN、torch_npu 和算子变体匹配。
+
+检查日志中的 unavailable 警告，在独立采集里核实实际调用。缺少可选扩展或形状不符时可能走原路径，不能凭预览参数判定命中。两项融合尚待整模精度和性能验证。回退时设置 `OMNI_FIA=0 OMNI_MHC=0 SHARE_PREFILL_ROPE=0` 后按原重启流程操作。关闭两个融合开关后忽略 OMNI_ROOT。

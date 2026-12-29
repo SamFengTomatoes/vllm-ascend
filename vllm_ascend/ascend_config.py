@@ -577,8 +577,11 @@ class AscendConfig:
     enable_mc2_hierarchy_comm: bool = False  # deprecated, will be replaced by mc2_comm_alg = "hierarchy"
     enable_dsa_cp: bool = False
     openpangu_fuse_mhc: bool = False
+    openpangu_omni_mhc: bool = False
     openpangu_paged_mla: bool = False
     openpangu_fuse_sink: bool = False
+    openpangu_omni_fia: bool = False
+    openpangu_share_prefill_rope: bool = False
     openpangu_pack_block_tables: bool = False
     openpangu_partition_block_tables: bool = False
     openpangu_share_decode_metadata: bool = False

@@ -955,13 +955,17 @@ def register_ascend_customop(vllm_config: VllmConfig | None = None):
         from vllm_ascend.ops.openpangu_mome import register_openpangu_mome
 
         extra = vllm_config.additional_config or {}
-        register_openpangu_mome(fuse_mhc=extra.get("openpangu_fuse_mhc", False))
+        register_openpangu_mome(
+            fuse_mhc=extra.get("openpangu_fuse_mhc", False),
+            omni_mhc=extra.get("openpangu_omni_mhc", False) is True and extra.get("openpangu_fuse_mhc") is True,
+        )
         if extra.get("openpangu_paged_mla", False):
             from vllm_ascend.ops.openpangu_paged import register_paged_mla
 
             register_paged_mla(
                 store_mode=extra.get("openpangu_kv_store", "legacy"),
                 fuse_sink=extra.get("openpangu_fuse_sink", False),
+                omni_fia=extra.get("openpangu_omni_fia", False) is True,
             )
 
     for name, op_cls in REGISTERED_ASCEND_OPS.items():
