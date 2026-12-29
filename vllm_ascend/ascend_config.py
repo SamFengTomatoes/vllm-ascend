@@ -584,6 +584,7 @@ class AscendConfig:
     openpangu_omni_prefill_fia: bool = False
     openpangu_share_fia_tiling: bool = False
     openpangu_share_prefill_rope: bool = False
+    openpangu_batch_decode_rope: bool = False
     openpangu_pack_block_tables: bool = False
     openpangu_partition_block_tables: bool = False
     openpangu_share_decode_metadata: bool = False

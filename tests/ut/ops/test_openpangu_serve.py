@@ -16,6 +16,7 @@ FLAGS = {
     "OMNI_PREFILL_FIA": "openpangu_omni_prefill_fia",
     "OMNI_MHC": "openpangu_omni_mhc",
     "SHARE_PREFILL_ROPE": "openpangu_share_prefill_rope",
+    "BATCH_DECODE_ROPE": "openpangu_batch_decode_rope",
 }
 
 

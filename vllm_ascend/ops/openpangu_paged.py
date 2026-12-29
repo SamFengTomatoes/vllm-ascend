@@ -200,6 +200,29 @@ def _rotate_cached(x, coefficients, interleaved):
     return result.squeeze(0).to(x.dtype)
 
 
+def _batch_decode_rope(table, positions, states):
+    # One row lookup for the target graph. Padding and rejected positions
+    # change on every replay, independently for each MoME group.
+    groups = len(states)
+    batch = len(states[0])
+    count = len(positions)
+    live = torch.stack(states)
+    masked = torch.where(live[:, :, None] > 0, positions.view(1, batch, -1), 0)
+    flags = (masked[:, :, 0] > 0).int().contiguous()
+    cos, sin = _rotary_rows(table, masked.flatten())
+    # Preserve the original [1, count, 1, dim] layout and singleton strides.
+    return [
+        (pos, flag, ((c, s), _rotate_cached))
+        for pos, flag, c, s in zip(
+            masked.view(groups, count).unbind(),
+            flags.unbind(),
+            cos.view(groups, 1, count, 1, -1).unbind(),
+            sin.view(groups, 1, count, 1, -1).unbind(),
+            strict=True,
+        )
+    ]
+
+
 def _swa_indices(positions, window):
     pos = positions.int().view(-1, 1)
     start = (pos + 1 - window).clamp_min(0)
@@ -355,7 +378,23 @@ def register_paged_mla(
             if not hasattr(self, "_rope_table"):
                 table = _rotary_table(positions.device, theta, dim, max_len)
                 self.register_buffer("_rope_table", table, persistent=False)
+                self._rope_theta = theta
             return _rotary_rows(self._rope_table, positions), _rotate_cached
+
+        def prepare_decode_rope(self, positions, states, theta):
+            # Use only a table materialized by the regular warmup path.
+            table = getattr(self, "_rope_table", None)
+            if (
+                positions.device.type != "npu"
+                or table is None
+                or getattr(self, "_rope_theta", None) != theta
+                or table.device != positions.device
+                or table.dtype != torch.float32
+                or table.shape != (131072 + 4, 128)
+                or not table.is_contiguous()
+            ):
+                return None
+            return _batch_decode_rope(table, positions, states)
 
         def forward(self, layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fia_tiling=None):
             fia = None

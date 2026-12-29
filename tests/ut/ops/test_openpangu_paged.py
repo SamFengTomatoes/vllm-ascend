@@ -4,6 +4,7 @@
 import torch
 from vllm.v1.kv_cache_interface import FullAttentionSpec, MambaSpec
 
+from vllm_ascend.ops import openpangu_paged as paged
 from vllm_ascend.ops.openpangu_paged import cache_planes, decode_conv, merge_sinks
 
 
@@ -198,3 +199,36 @@ def test_cached_rotary_reorder_rollback_and_limit(monkeypatch):
             x = torch.randn(len(p), heads, 128).bfloat16()[..., :64]
             expected = _rotate(x, phase, False)
             assert torch.equal(ops._rotate_cached(x, rows, False), expected)
+
+
+def test_batch_decode_rope(monkeypatch):
+    positions = torch.empty(33, dtype=torch.long)[1:]
+    states = list(torch.ones((17, 8), dtype=torch.int32).unbind())
+    table = torch.arange(8300 * 128, dtype=torch.float32).view(-1, 128)
+    rows = paged._rotary_rows
+    calls = []
+
+    def record(table, pos):
+        calls.append(pos.clone())
+        return rows(table, pos)
+
+    monkeypatch.setattr(paged, "_rotary_rows", record)
+    for n, start in ((8, 126), (5, 128), (7, 8191), (8, 8189)):
+        positions.copy_(torch.arange(32) + start)
+        positions[4 * n :] = -9
+        for i, state in enumerate(states):
+            state.fill_(1)
+            state[n:] = 0
+            state[i % n] = -1 if i % 2 else 0
+        calls.clear()
+        output = paged._batch_decode_rope(table, positions, states)
+        assert len(calls) == 1 and calls[0].shape == (17 * 32,)
+        for i, (state, (pos, flags, ((cos, sin), rotate))) in enumerate(zip(states, output, strict=True)):
+            ref = torch.where(state[:, None] > 0, positions.view(8, 4), 0).flatten()
+            assert rotate is paged._rotate_cached
+            expected = (ref, (ref[::4] > 0).int(), *rows(table, ref))
+            for got, want in zip((pos, flags, cos, sin), expected, strict=True):
+                assert got.storage_offset() == i * got.numel()
+                assert got.stride() == want.stride()
+                torch.testing.assert_close(got, want, rtol=0, atol=0)
+        states.reverse()

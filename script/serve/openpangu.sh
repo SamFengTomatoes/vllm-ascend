@@ -39,9 +39,10 @@ share_fia_tiling=${SHARE_FIA_TILING:-0}
 omni_prefill_fia=${OMNI_PREFILL_FIA:-0}
 omni_mhc=${OMNI_MHC:-0}
 share_rope=${SHARE_PREFILL_ROPE:-0}
+batch_decode_rope=${BATCH_DECODE_ROPE:-0}
 omni_root=
 opt_args=
-for flag in "$omni_fia" "$share_fia_tiling" "$omni_prefill_fia" "$omni_mhc" "$share_rope"; do
+for flag in "$omni_fia" "$share_fia_tiling" "$omni_prefill_fia" "$omni_mhc" "$share_rope" "$batch_decode_rope"; do
     [[ $flag == 0 || $flag == 1 ]] || exit 2
 done
 if [[ $omni_fia == 1 ]]; then opt_args+=',"openpangu_omni_fia":true'; fi
@@ -55,6 +56,7 @@ fi
 if [[ $omni_prefill_fia == 1 ]]; then opt_args+=',"openpangu_omni_prefill_fia":true'; fi
 if [[ $omni_mhc == 1 ]]; then opt_args+=',"openpangu_omni_mhc":true'; fi
 if [[ $share_rope == 1 ]]; then opt_args+=',"openpangu_share_prefill_rope":true'; fi
+if [[ $batch_decode_rope == 1 ]]; then opt_args+=',"openpangu_batch_decode_rope":true'; fi
 if [[ -n $opt_args && ( $profile != mtp || $tp != 4 ) ]]; then
     echo "OmniInfer experiments require PROFILE=mtp TP=4" >&2
     exit 2
