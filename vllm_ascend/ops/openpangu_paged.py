@@ -207,7 +207,9 @@ def _swa_indices(positions, window):
     return torch.where(idx <= pos, idx, -1).unsqueeze(1)
 
 
-def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fuse_sink=False, omni_fia=None):
+def paged_mla(
+    layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fuse_sink=False, omni_fia=None, fia_tiling=None
+):
     from vllm.model_executor.layers.openpangu_v2 import _rotate
 
     cfg = layer.cfg
@@ -271,7 +273,8 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fus
     query = torch.bmm(qn.transpose(0, 1), wk).transpose(0, 1).contiguous()
     scale = (d + cfg.qk_rope_head_dim) ** -0.5
     if selected is None:
-        result = omni_fia(layer, query, qr, ends, lens, table, sink, sink_pe, wv, scale)
+        args = (layer, query, qr, ends, lens, table, sink, sink_pe, wv, scale)
+        result = omni_fia(*args) if fia_tiling is None else omni_fia(*args, fia_tiling=fia_tiling)
         if result is not None:
             return result
         selected = _swa_indices(positions, layer.window)
@@ -293,9 +296,7 @@ def paged_mla(layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fus
         attention_mode=2,
         return_softmax_lse=True,
     )
-    return sink_projection(
-        query, qr, sink, sink_pe, scale, out, maximum, total, wv, x.dtype, fuse=fuse_sink and graph
-    )
+    return sink_projection(query, qr, sink, sink_pe, scale, out, maximum, total, wv, x.dtype, fuse=fuse_sink and graph)
 
 
 def sink_projection(query, rotary, sink, sink_pe, scale, result, maximum, total, wv, out_dtype, *, fuse=False):
@@ -322,6 +323,7 @@ def register_paged_mla(*, store_mode="legacy", fuse_sink: bool = False, omni_fia
     @OpenPanguPagedMLA.register_oot
     class AscendOpenPanguPagedMLA(OpenPanguPagedMLA):
         paired_store = store_mode == "paired"
+        supports_fia_tiling = omni_fia
 
         def prepare_rotary(self, positions, theta, dim, interleaved, max_len):
             if interleaved or dim != 64 or not max_len or positions.device.type != "npu":
@@ -332,7 +334,7 @@ def register_paged_mla(*, store_mode="legacy", fuse_sink: bool = False, omni_fia
                 self.register_buffer("_rope_table", table, persistent=False)
             return _rotary_rows(self._rope_table, positions), _rotate_cached
 
-        def forward(self, layer, *args):
+        def forward(self, layer, *args, fia_tiling=None):
             fia = None
             if omni_fia and layer.window == 512 and layer.decode_width == 4:
                 from vllm_ascend.ops.openpangu_omni_fia import load_omni_fia
@@ -345,4 +347,4 @@ def register_paged_mla(*, store_mode="legacy", fuse_sink: bool = False, omni_fia
                         _, wv, sink, sink_pe = _inference_weights(layer)
                         self._omni_fia.prepare_weights(layer, sink, sink_pe, wv)
                 fia = getattr(self, "_omni_fia", None)
-            return paged_mla(layer, *args, fuse_sink=fuse_sink, omni_fia=fia)
+            return paged_mla(layer, *args, fuse_sink=fuse_sink, omni_fia=fia, fia_tiling=fia_tiling)

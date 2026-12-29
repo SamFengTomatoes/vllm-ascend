@@ -232,3 +232,41 @@ def test_full_registration_switches_only_graph(runtime, monkeypatch):
     assert vt_ptr == layer._omni_vt.data_ptr()
     attention.assert_called_once()
     sfa.assert_called_once()
+
+
+def test_forward_local_tiling_through_registered_backend(runtime):
+    runtime.paged._store = Mock()
+    metadata = Mock(side_effect=lambda *a, **kw: kw["actual_seq_lengths_kv"].clone())
+    attention = Mock(return_value=(torch.zeros(32, 12, 512).bfloat16(), None))
+    projection = Mock(return_value=torch.zeros(32, 12, 128).bfloat16())
+    fia = runtime.fia._OmniFIA(torch.empty(0), metadata, attention, projection)
+    runtime.fia.load_omni_fia = Mock(return_value=fia)
+    runtime.paged.register_paged_mla(omni_fia=True)
+    layers = [_inputs(), _inputs()]
+    for layer, _ in layers:
+        layer.paged_mla = runtime.registered[-1]()
+        assert layer.paged_mla.supports_fia_tiling
+
+    def run(cache):
+        for layer, args in layers:
+            layer.paged_mla.forward(layer, *args, fia_tiling=cache)
+            kw = attention.call_args.kwargs
+            assert kw["block_table"] is args[0].block_tables
+            assert kw["meta_data"].equal(kw["actual_seq_kvlen"])
+
+    run(None)
+    assert metadata.call_count == 2
+    shared = {}
+    run(shared)
+    assert metadata.call_count == 3
+    assert attention.call_args_list[-2].kwargs["meta_data"] is attention.call_args.kwargs["meta_data"]
+    # An entry from another stream cannot be consumed, even for identical shapes.
+    shared[fia] = (object(), None)
+    run(shared)
+    assert metadata.call_count == 4
+    for _, args in layers:
+        args[2].add_(128)
+        args[2][-4:] = 0
+    run({})
+    assert metadata.call_count == 5 and attention.call_count == projection.call_count == 8
+    assert attention.call_args.kwargs["meta_data"].tolist() == [132, 136, 140, 144, 148, 152, 156, 4]

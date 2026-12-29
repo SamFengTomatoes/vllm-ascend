@@ -54,7 +54,7 @@ class _OmniFIA:
             layer.register_buffer("_omni_rs", sink_pe.bfloat16().contiguous().unsqueeze(1), persistent=False)
             layer.register_buffer("_omni_vt", wv.bfloat16().transpose(1, 2).contiguous(), persistent=False)
 
-    def __call__(self, layer, query, qr, ends, lens, table, sink, sink_pe, wv, scale):
+    def __call__(self, layer, query, qr, ends, lens, table, sink, sink_pe, wv, scale, *, fia_tiling=None):
         latent, rope, _ = layer.kv_cache
         if (
             layer.indexer is not None
@@ -77,10 +77,15 @@ class _OmniFIA:
         ):
             return None
         # This runs during warmup/capture only. Never replay full-core tiling on a restricted stream.
+        stream = None
         if query.device.type == "npu" and hasattr(torch.npu, "get_stream_limit"):
-            limit = torch.npu.get_stream_limit(torch.npu.current_stream())
+            stream = torch.npu.current_stream()
+            limit = torch.npu.get_stream_limit(stream)
             if (limit["cube_core_num"], limit["vector_core_num"]) != _CORES:
                 return None
+
+        elif query.device.type == "npu":
+            fia_tiling = None
 
         if not hasattr(layer, "_omni_vt"):
             if query.device.type == "npu" and torch.npu.is_current_stream_capturing():
@@ -91,21 +96,29 @@ class _OmniFIA:
         # Unlike its TND_NTD path, this extension returns TND directly.
         ends, lens = ends.long(), lens.long()
         layout = dict(input_layout="TND", sparse_mode=4, pre_tokens=_WINDOW - 1, next_tokens=0, block_size=_PAGE)
-        metadata = self.metadata(
-            _HEADS,
-            1,
-            _LATENT,
-            _LATENT,
-            actual_seq_lengths=ends,
-            actual_seq_lengths_kv=lens,
-            batch_size=_BATCH,
-            input_layout_kv="BnBsH",
-            k_sink_num=_SINKS,
-            rope_head_dim=_ROPE,
-            aic_core_num=_CORES[0],
-            aiv_core_num=_CORES[1],
-            **layout,
-        )
+        # One forward-local dictionary per proven length source. This
+        # instance only supports the fixed layout, window and cores above.
+        cached = fia_tiling.get(self) if fia_tiling is not None else None
+        if cached is not None and cached[0] == stream:
+            metadata = cached[1]
+        else:
+            metadata = self.metadata(
+                _HEADS,
+                1,
+                _LATENT,
+                _LATENT,
+                actual_seq_lengths=ends,
+                actual_seq_lengths_kv=lens,
+                batch_size=_BATCH,
+                input_layout_kv="BnBsH",
+                k_sink_num=_SINKS,
+                rope_head_dim=_ROPE,
+                aic_core_num=_CORES[0],
+                aiv_core_num=_CORES[1],
+                **layout,
+            )
+            if fia_tiling is not None:
+                fia_tiling[self] = (stream, metadata)
         kv = latent.squeeze(2)
         out = self.attention(
             query,
