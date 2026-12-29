@@ -35,21 +35,31 @@ pack_tables=${PACK_BLOCK_TABLES:-1}
 sink_fusion=${SINK_FUSION:-0}
 async_scheduling=${ASYNC_SCHEDULING:-0}
 omni_fia=${OMNI_FIA:-0}
+share_fia_tiling=${SHARE_FIA_TILING:-0}
+omni_prefill_fia=${OMNI_PREFILL_FIA:-0}
 omni_mhc=${OMNI_MHC:-0}
 share_rope=${SHARE_PREFILL_ROPE:-0}
 omni_root=
 opt_args=
-for flag in "$omni_fia" "$omni_mhc" "$share_rope"; do
+for flag in "$omni_fia" "$share_fia_tiling" "$omni_prefill_fia" "$omni_mhc" "$share_rope"; do
     [[ $flag == 0 || $flag == 1 ]] || exit 2
 done
 if [[ $omni_fia == 1 ]]; then opt_args+=',"openpangu_omni_fia":true'; fi
+if [[ $share_fia_tiling == 1 ]]; then
+    if [[ $omni_fia != 1 ]]; then
+        echo "SHARE_FIA_TILING=1 requires OMNI_FIA=1" >&2
+        exit 2
+    fi
+    opt_args+=',"openpangu_share_fia_tiling":true'
+fi
+if [[ $omni_prefill_fia == 1 ]]; then opt_args+=',"openpangu_omni_prefill_fia":true'; fi
 if [[ $omni_mhc == 1 ]]; then opt_args+=',"openpangu_omni_mhc":true'; fi
 if [[ $share_rope == 1 ]]; then opt_args+=',"openpangu_share_prefill_rope":true'; fi
 if [[ -n $opt_args && ( $profile != mtp || $tp != 4 ) ]]; then
     echo "OmniInfer experiments require PROFILE=mtp TP=4" >&2
     exit 2
 fi
-if [[ $omni_fia == 1 || $omni_mhc == 1 ]]; then
+if [[ $omni_fia == 1 || $omni_prefill_fia == 1 || $omni_mhc == 1 ]]; then
     omni_root=${OMNI_ROOT:-}
     if [[ -n $omni_root && ( $omni_root != /* || $omni_root == *:* || /$omni_root/ == */../* ) ]]; then
         echo "OMNI_ROOT must be an absolute container path without ':' or '..' components" >&2

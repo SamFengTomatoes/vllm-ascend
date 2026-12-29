@@ -208,7 +208,22 @@ def _swa_indices(positions, window):
 
 
 def paged_mla(
-    layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fuse_sink=False, omni_fia=None, fia_tiling=None
+    layer,
+    meta,
+    x,
+    positions,
+    q,
+    qn,
+    qr,
+    kv,
+    kr,
+    phase,
+    graph,
+    *,
+    fuse_sink=False,
+    omni_fia=None,
+    fia_tiling=None,
+    omni_prefill_fia=None,
 ):
     from vllm.model_executor.layers.openpangu_v2 import _rotate
 
@@ -228,7 +243,7 @@ def paged_mla(
         lens = meta.seq_lens_gpu[: len(ends)].int().contiguous()
     # The scheduler gives each unpadded query a unique writable slot.
     # Graph padding aliases the null page. Never send it to PA scatter.
-    if (
+    paired = (
         not graph
         and layer.paged_mla.paired_store
         and meta.num_prefills > 0
@@ -236,7 +251,8 @@ def paged_mla(
         and kv.dtype == torch.bfloat16
         and latent.shape[1:] == (128, 1, 512)
         and rope.shape[1:] == (128, 1, 64)
-    ):
+    )
+    if paired:
         _store_pair(latent, rope, slot, kv, kr)
     else:
         _store(latent, slot, kv)
@@ -264,7 +280,7 @@ def paged_mla(
             sparse_count=li.topk,
             sparse_mode=3,
         )
-    elif graph and omni_fia is not None and x.dtype == torch.bfloat16:
+    elif x.dtype == torch.bfloat16 and ((graph and omni_fia is not None) or (paired and omni_prefill_fia is not None)):
         selected = None
     else:
         selected = _swa_indices(positions, layer.window)
@@ -274,7 +290,12 @@ def paged_mla(
     scale = (d + cfg.qk_rope_head_dim) ** -0.5
     if selected is None:
         args = (layer, query, qr, ends, lens, table, sink, sink_pe, wv, scale)
-        result = omni_fia(*args) if fia_tiling is None else omni_fia(*args, fia_tiling=fia_tiling)
+        if graph:
+            result = omni_fia(*args) if fia_tiling is None else omni_fia(*args, fia_tiling=fia_tiling)
+        else:
+            # The paired store already ran. A rejected chunk needs only the
+            # original window indices, never another KV write.
+            result = omni_prefill_fia(*args, prefill_meta=meta)
         if result is not None:
             return result
         selected = _swa_indices(positions, layer.window)
@@ -317,7 +338,9 @@ def sink_projection(query, rotary, sink, sink_pe, scale, result, maximum, total,
     return torch.bmm(context.transpose(0, 1), wv.transpose(1, 2)).transpose(0, 1).flatten(1).to(out_dtype)
 
 
-def register_paged_mla(*, store_mode="legacy", fuse_sink: bool = False, omni_fia: bool = False):
+def register_paged_mla(
+    *, store_mode="legacy", fuse_sink: bool = False, omni_fia: bool = False, omni_prefill_fia: bool = False
+):
     from vllm.model_executor.models.openpangu_v2 import OpenPanguPagedMLA
 
     @OpenPanguPagedMLA.register_oot
@@ -334,17 +357,36 @@ def register_paged_mla(*, store_mode="legacy", fuse_sink: bool = False, omni_fia
                 self.register_buffer("_rope_table", table, persistent=False)
             return _rotary_rows(self._rope_table, positions), _rotate_cached
 
-        def forward(self, layer, *args, fia_tiling=None):
+        def forward(self, layer, meta, x, positions, q, qn, qr, kv, kr, phase, graph, *, fia_tiling=None):
             fia = None
-            if omni_fia and layer.window == 512 and layer.decode_width == 4:
+            prefill = (
+                omni_prefill_fia and self.paired_store and not graph and not torch.npu.is_current_stream_capturing()
+            )
+            if (omni_fia or prefill) and layer.window == 512 and layer.decode_width == 4:
                 from vllm_ascend.ops.openpangu_omni_fia import load_omni_fia
 
                 # Use the ordinary eager warmup after device selection. A graph
                 # captured without warmup must not own another graph's constants.
                 if not hasattr(self, "_omni_fia") and not torch.npu.is_current_stream_capturing():
                     self._omni_fia = load_omni_fia(layer.kv_cache[0].device)
-                    if self._omni_fia is not None:
+                    if omni_fia and self._omni_fia is not None:
                         _, wv, sink, sink_pe = _inference_weights(layer)
                         self._omni_fia.prepare_weights(layer, sink, sink_pe, wv)
                 fia = getattr(self, "_omni_fia", None)
-            return paged_mla(layer, *args, fuse_sink=fuse_sink, omni_fia=fia, fia_tiling=fia_tiling)
+            return paged_mla(
+                layer,
+                meta,
+                x,
+                positions,
+                q,
+                qn,
+                qr,
+                kv,
+                kr,
+                phase,
+                graph,
+                fuse_sink=fuse_sink,
+                omni_fia=fia if omni_fia else None,
+                fia_tiling=fia_tiling,
+                omni_prefill_fia=fia if prefill else None,
+            )

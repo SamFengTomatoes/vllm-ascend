@@ -966,6 +966,10 @@ def register_ascend_customop(vllm_config: VllmConfig | None = None):
                 store_mode=extra.get("openpangu_kv_store", "legacy"),
                 fuse_sink=extra.get("openpangu_fuse_sink", False),
                 omni_fia=extra.get("openpangu_omni_fia", False) is True,
+                omni_prefill_fia=(
+                    extra.get("openpangu_omni_prefill_fia") is True
+                    and vllm_config.parallel_config.tensor_parallel_size == 4
+                ),
             )
 
     for name, op_cls in REGISTERED_ASCEND_OPS.items():

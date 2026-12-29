@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Optional OmniInfer-style SWA decode for the validated 910B4 TP4 layout."""
+"""Optional OmniInfer-style SWA decode and eager prefill for the 910B4 TP4 layout."""
 
 from functools import lru_cache
 
@@ -15,6 +15,37 @@ _WINDOW, _PAGE, _SINKS = 512, 128, 128
 _MAX_BLOCKS = 1024
 _MASK_SIZE = 2048
 _CORES = (20, 40)
+_MAX_PREFILL_TOKENS, _MAX_PREFILL_KV = 4096, 8192
+
+
+def supports_omni_prefill(meta, tokens):
+    """Use only existing host lists for dispatch. Never synchronize device lengths."""
+    batch = getattr(meta, "num_prefills", 0)
+    ends = getattr(meta, "actual_seq_lengths_q", None)
+    lengths = getattr(meta, "seq_lens_list", None)
+    if (
+        not 0 < batch <= _BATCH
+        or getattr(meta, "num_decodes", None) != 0
+        or getattr(meta, "num_decode_tokens", None) != 0
+        or getattr(meta, "causal", None) is not True
+        or not 0 < tokens <= _MAX_PREFILL_TOKENS
+        or getattr(meta, "num_actual_tokens", None) != tokens
+        or meta.slot_mapping.shape != (tokens,)
+        or meta.query_start_loc.shape != (batch + 1,)
+        or meta.seq_lens_gpu.shape != (batch,)
+        or not isinstance(ends, list)
+        or not isinstance(lengths, list)
+        or len(ends) != batch
+        or len(lengths) != batch
+        or ends[-1] != tokens
+    ):
+        return False
+    start = 0
+    for end, length in zip(ends, lengths):
+        if not _WIDTH < end - start <= length <= _MAX_PREFILL_KV:
+            return False
+        start = end
+    return True
 
 
 @lru_cache(maxsize=1)
@@ -54,29 +85,44 @@ class _OmniFIA:
             layer.register_buffer("_omni_rs", sink_pe.bfloat16().contiguous().unsqueeze(1), persistent=False)
             layer.register_buffer("_omni_vt", wv.bfloat16().transpose(1, 2).contiguous(), persistent=False)
 
-    def __call__(self, layer, query, qr, ends, lens, table, sink, sink_pe, wv, scale, *, fia_tiling=None):
+    def __call__(
+        self, layer, query, qr, ends, lens, table, sink, sink_pe, wv, scale, *, fia_tiling=None, prefill_meta=None
+    ):
         latent, rope, _ = layer.kv_cache
+        tokens, batch = _TOKENS, _BATCH
+        if prefill_meta is not None:
+            tokens = len(query)
+            if not supports_omni_prefill(prefill_meta, tokens):
+                return None
+            batch = prefill_meta.num_prefills
+            # Eager prefill lengths may change on each chunk. Never consume
+            # or populate the graph decode cache, even for a 32-row chunk.
+            fia_tiling = None
+            if any(t.device != query.device for t in (qr, latent, rope, table, ends, lens, sink, sink_pe, wv)):
+                return None
+            if query.device.type == "npu" and torch.npu.is_current_stream_capturing():
+                return None
         if (
             layer.indexer is not None
             or layer.window != _WINDOW
             or layer.decode_width != _WIDTH
-            or query.shape != (_TOKENS, _HEADS, _LATENT)
-            or qr.shape != (_TOKENS, _HEADS, _ROPE)
+            or query.shape != (tokens, _HEADS, _LATENT)
+            or qr.shape != (tokens, _HEADS, _ROPE)
             or latent.shape[1:] != (_PAGE, 1, _LATENT)
             or rope.shape != (latent.shape[0], _PAGE, 1, _ROPE)
             or sink.shape != (_SINKS, _LATENT)
             or sink_pe.shape != (_SINKS, _ROPE)
             or wv.shape != (_HEADS, _VALUE, _LATENT)
-            or table.shape != (_BATCH, _MAX_BLOCKS)
+            or table.shape != (batch, _MAX_BLOCKS)
             or table.dtype != torch.int32
-            or ends.shape != (_BATCH,)
-            or lens.shape != (_BATCH,)
+            or ends.shape != (batch,)
+            or lens.shape != (batch,)
             or any(t.dtype != torch.bfloat16 for t in (query, qr, latent, rope))
             or any(not t.is_contiguous() for t in (query, latent, rope, table))
             or self.mask.device != query.device
         ):
             return None
-        # This runs during warmup/capture only. Never replay full-core tiling on a restricted stream.
+        # Eager prefill and decode capture both require a full-core stream.
         stream = None
         if query.device.type == "npu" and hasattr(torch.npu, "get_stream_limit"):
             stream = torch.npu.current_stream()
@@ -85,6 +131,8 @@ class _OmniFIA:
                 return None
 
         elif query.device.type == "npu":
+            if prefill_meta is not None:
+                return None
             fia_tiling = None
 
         if not hasattr(layer, "_omni_vt"):
@@ -109,7 +157,7 @@ class _OmniFIA:
                 _LATENT,
                 actual_seq_lengths=ends,
                 actual_seq_lengths_kv=lens,
-                batch_size=_BATCH,
+                batch_size=batch,
                 input_layout_kv="BnBsH",
                 k_sink_num=_SINKS,
                 rope_head_dim=_ROPE,
@@ -142,4 +190,4 @@ class _OmniFIA:
             **layout,
         )[0]
         projected = self.project(out, layer._omni_vt, perm_x1=(1, 0, 2), perm_x2=(0, 1, 2), perm_y=(1, 0, 2))
-        return projected.reshape(_TOKENS, _HEADS * _VALUE).contiguous()
+        return projected.reshape(tokens, _HEADS * _VALUE).contiguous()
