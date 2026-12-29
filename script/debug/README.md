@@ -1,5 +1,7 @@
 # 短测、采集和离线分析
 
+[绑核 A/B 与 Omni 算子入口](overnight/README.md) · [定位交接](OVERNIGHT.md)
+
 [openPangu 异步 MTP 首层 NaN 排查](MTP_NAN.md) · [BF16 四点探针](probe_mtp_boundary.py) · CPU 自检、内网接线、三组对照和故障判读。
 
 使用 [正式启动说明](../serve/README.md) 的项目布局。调测工具按 4–7 卡、18082 端口和默认权重路径编写。仅在本项目的容器中发送请求。下列宿主机命令从项目根执行。

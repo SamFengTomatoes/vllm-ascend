@@ -1,5 +1,7 @@
 # OpenPangu 2.0 Flash 夜间定位交接
 
+[可执行工具、依赖和复现步骤](overnight/README.md)
+
 2026-12-28 · TP4 / 910B4 · 交接时测试已暂停。优先回答 **四个 Worker 就近绑核、EngineCore 独立绑核后，每个稳定解码步能省多少主机时间，设备上的两段空档是否跟着缩短？** 第二项是定位异步 MTP 首次分叉。两项分开跑，不在同一组对照里替换算子。
 
 ## 现场和版本
@@ -48,13 +50,14 @@ done
 
 1. 复用 RUN 下 `combo-both/argv.json` 和 `batchprep-overlay` 对照。单机 TP4、EP4、W4A8、MTP3、同步、目标和草稿 FULL、BS8、128K 上限、4096 批预算，paired KV、Sink 融合、all、满批表合并、目标 metadata 复用、批量位置准备均保持一致。记录 HCCL 和 LCCL 确定性开关以及 torch 实际状态。先验证标记文件有 core 和四个 rank，上一轮异步启动脚本没有设置 `OPENPANGU_GAP_DIR`。
 2. 用同一服务做 A1 → B1 → B2 → A2。A 为实际未绑，B 同时绑 Worker 和 EngineCore。时间充足再加仅 Worker 组。每轮开始时清空在途请求，复位前缀缓存，核对实际命中为零。复位不可用就使用经验证的独立 cache salt 或同配置冷启。保持提示内容、顺序和预热一致。
-3. 使用 `/prepared` 已校验的前 16 条真实 8192-token 输入，短测每条生成 1024。参考服务器 `scripts/debug/gap_bench.py` L40-L137 的 `vllm bench serve` 参数，固定 `--request-rate inf --max-concurrency 8 --num-prompts 16 --disable-shuffle --temperature 0 --ignore-eos`。先做无 profiler 的主机标记对照，另开同配置采集窗口对齐设备。原脚本自动启停 profiler 且固定输出目录，重跑前为每轮分配独立输出目录，并按采集目的拆开。不得覆盖原数据。
+3. 使用 `/prepared` 已校验的前 16 条真实 8192-token 输入，短测每条生成 1024。参考服务器 `script/debug/overnight/gap_bench.py` L40-L137 的 `vllm bench serve` 参数，固定 `--request-rate inf --max-concurrency 8 --num-prompts 16 --disable-shuffle --temperature 0 --ignore-eos`。先做无 profiler 的主机标记对照，另开同配置采集窗口对齐设备。分支脚本按轮创建目录，仅在 AFFINITY_PROFILE=1 时启用采集。不得覆盖原数据。
 4. 仅保留前后相邻步也为 8 请求、32 个真实查询行的纯解码。排除补位预填、缩批、尾部 padding、首次捕图和采集启停。每轮先核对 16 个成功、131072 输入、16384 输出、0 抢占、0 命中。报告每个 rank 的步数和剔除原因。设备样本少时增加独立窗口，不能把同一步的四个 rank 当四个独立样本。
-5. 异常或结束时按原快照还原每线程掩码，核查新线程与已退出线程，保留服务。现场已有 `scripts/debug/affinity_live.py`，仅经过 CPU 模拟，尚未在服务上应用。以下命令中的 PID 必须来自当次核验，在项目工作目录执行，每次快照使用新文件。
+5. 异常或结束时按原快照还原每线程掩码，核查新线程与已退出线程，保留服务。现场已有 `script/debug/overnight/affinity_live.py`，仅经过 CPU 模拟，尚未在服务上应用。以下命令中的 PID 必须来自当次核验，在本仓根目录执行，每次快照使用新文件。
 
 ```bash
+mkdir -p "$PWD/results"
 STATE="$PWD/results/affinity-$(date +%s).json"
-TOOL=scripts/debug/affinity_live.py
+TOOL=script/debug/overnight/affinity_live.py
 python3 -B "$TOOL" snapshot --container "$C" --pids "$CORE" "$TP0" "$TP1" "$TP2" "$TP3" --cpus 28-31 4-15 16-27 68-79 80-91 --state "$STATE"
 python3 -B "$TOOL" verify --expect original --state "$STATE"
 # 跑 A1，检查成功后才进入下一段

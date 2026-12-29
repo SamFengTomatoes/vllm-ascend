@@ -1,0 +1,230 @@
+diff --git a/vllm_ascend/compilation/acl_graph.py b/vllm_ascend/compilation/acl_graph.py
+index 0974c61bc..cf2a7c837 100644
+--- a/vllm_ascend/compilation/acl_graph.py
++++ b/vllm_ascend/compilation/acl_graph.py
+@@ -19,6 +19,7 @@ from vllm.config import CUDAGraphMode, VllmConfig
+ from vllm.forward_context import BatchDescriptor, get_forward_context
+ from vllm.logger import logger
+ from vllm.platforms import current_platform
++from vllm.v1.openpangu_gap import mark as _gap
+
+ from vllm_ascend.ascend_config import get_ascend_config
+ from vllm_ascend.ascend_forward_context import _EXTRA_CTX
+@@ -296,11 +297,15 @@ class ACLGraphWrapper:
+         is_draft_eagle = _EXTRA_CTX.is_draft_model and self.use_eagle
+         need_sync = self.runtime_mode == CUDAGraphMode.FULL and not is_draft_eagle
+         if not self.enable_enpu and need_sync:
++            _gap("graph.wait.begin")
+             torch.npu.current_stream().synchronize()
++            _gap("graph.wait.end")
++        _gap("replay.begin")
+         if self.runtime_mode == CUDAGraphMode.FULL and use_updatable_graph(self.attn_backend):
+             self._updatable_graph_replay(forward_context, entry.aclgraph)
+         else:
+             entry.aclgraph.replay()
++        _gap("replay.end")
+         if self._log_replay:
+             logger.info_once("ACL graph replay is active (logged once).")
+         return entry.output
+diff --git a/vllm_ascend/worker/model_runner_v1.py b/vllm_ascend/worker/model_runner_v1.py
+index 11f359388..96469c15b 100644
+--- a/vllm_ascend/worker/model_runner_v1.py
++++ b/vllm_ascend/worker/model_runner_v1.py
+@@ -64,6 +64,7 @@ from vllm.utils.import_utils import LazyLoader
+ from vllm.utils.math_utils import cdiv, round_up
+ from vllm.utils.mem_utils import DeviceMemoryProfiler
+ from vllm.utils.torch_utils import PIN_MEMORY, get_dtype_size, kv_cache_dtype_str_to_dtype
++from vllm.v1.openpangu_gap import mark as _gap
+ from vllm.v1.attention.backend import (
+     AttentionBackend,
+     AttentionCGSupport,
+@@ -1304,7 +1305,9 @@ class NPUModelRunner(GPUModelRunner):
+
+         # OPTIMIZATION: Start copying the block table first.
+         # This way, we can overlap the copy with the following CPU operations.
++        _gap("table.begin", num_reqs)
+         self.input_batch.block_table.commit_block_table(num_reqs)
++        _gap("table.end")
+
+         req_indices = np.repeat(self.arange_np[:num_reqs], num_scheduled_tokens)
+
+@@ -1437,7 +1440,9 @@ class NPUModelRunner(GPUModelRunner):
+
+         self.query_start_loc.np[0] = 0
+         self.query_start_loc.np[1 : num_reqs + 1] = cu_num_tokens
++        _gap("qsl.begin")
+         self.query_start_loc.copy_to_gpu()
++        _gap("qsl.end")
+
+         # Now, query_start_loc is padded.
+         # But gdn needs an unpadded one.
+@@ -1462,7 +1467,9 @@ class NPUModelRunner(GPUModelRunner):
+         self.optimistic_seq_lens_cpu[num_reqs:].fill_(0)
+
+         # Fill unused with -1. Needed for reshape_and_cache in attention_cp
++        _gap("fill.begin")
+         self.query_start_loc.gpu[num_reqs + 1 :].fill_(-1)
++        _gap("fill.end")
+
+         # Copy the tensors to the NPU.
+         self._prepare_input_ids(scheduler_output, num_reqs, total_num_scheduled_tokens, cu_num_tokens)
+@@ -1622,12 +1629,14 @@ class NPUModelRunner(GPUModelRunner):
+         if self._needs_seq_lens_cpu_sync and async_spec_decode_active:
+             self._correct_optimistic_seq_lens_cpu(num_reqs)
+
++        _gap("slots.begin")
+         self.input_batch.block_table.compute_slot_mapping(
+             num_reqs,
+             self.query_start_loc.gpu[: num_reqs + 1],
+             self.positions[:total_num_scheduled_tokens],
+         )
+
++        _gap("slots.end")
+         if self.use_async_spec_decode and self.uses_mrope:
+             drift = self.num_computed_tokens[req_indices_gpu].to(
+                 torch.int64
+@@ -1836,8 +1845,10 @@ class NPUModelRunner(GPUModelRunner):
+
+         # Compute the draft token ids.
+         # draft_token_indices:      [  1,   2,   3, 105, 106, 208]
++        _gap("index.begin")
+         draft_token_ids = self.input_ids.gpu[logits_indices]
+         draft_token_ids = draft_token_ids[target_logits_indices + 1]
++        _gap("index.end")
+         return SpecDecodeMetadata(
+             draft_token_ids=draft_token_ids,
+             num_draft_tokens=num_draft_tokens.tolist(),
+@@ -2195,6 +2206,7 @@ class NPUModelRunner(GPUModelRunner):
+         # K) to the *actual* draft width. Under dynamic SD the produced width
+         # can be < max, so an unsliced copy would shape-mismatch.
+         num_spec_tokens = draft_token_ids.shape[1]
++        _gap("d2h.begin")
+         with torch.npu.stream(self.draft_token_ids_copy_stream):
+             if not zeros_only:
+                 self.draft_token_ids_copy_stream.wait_stream(default_stream)
+@@ -2204,9 +2216,12 @@ class NPUModelRunner(GPUModelRunner):
+             else:
+                 self.draft_token_ids_cpu[:num_reqs, :num_spec_tokens] = 0
+             self.draft_token_ids_event.record()
++            _gap("d2h.recorded")
+
+     def take_draft_token_ids(self) -> DraftTokenIds | None:
++        _gap("worker.take.begin")
+         out = super().take_draft_token_ids()
++        _gap("worker.take.end")
+         if out is None:
+             return None
+         dynamic_spec = getattr(self.drafter, "dynamic_spec", None)
+@@ -2286,7 +2301,9 @@ class NPUModelRunner(GPUModelRunner):
+             # allocated blocks that may reuse the same physical KV cache IDs.
+             get_kv_transfer_group().handle_preemptions(kv_connector_metadata)
+
++        _gap("worker.enter", self.tp_rank)
+         num_scheduled_tokens = scheduler_output.total_num_scheduled_tokens
++        _gap("prep.begin", num_scheduled_tokens)
+         with record_function_or_nullcontext("prepare input"):
+             with self.synchronize_input_prep():
+                 # Fix up prev_req_id_to_index for requests that were discarded
+@@ -2309,10 +2326,12 @@ class NPUModelRunner(GPUModelRunner):
+                             req_state.prev_num_draft_len = 0
+
+                 # Update persistent batch states.
++                _gap("states.begin")
+                 deferred_state_corrections_fn = self._update_states(
+                     scheduler_output
+                 )
+
++                _gap("states.end")
+                 if has_ec_transfer() and not get_ec_transfer().is_consumer:
+                     self._start_dump_data(scheduled_tokens = scheduler_output.num_scheduled_tokens)
+                     with self.maybe_get_ec_connector_output(
+@@ -2357,6 +2376,7 @@ class NPUModelRunner(GPUModelRunner):
+                 self._start_dump_data(scheduled_tokens = scheduler_output.num_scheduled_tokens)
+                 num_scheduled_tokens_np = np.array(tokens, dtype=np.int32)
+                 max_num_scheduled_tokens = int(num_scheduled_tokens_np.max())
++                _gap("inputs.begin")
+                 (
+                     logits_indices,
+                     spec_decode_metadata,
+@@ -2366,6 +2386,7 @@ class NPUModelRunner(GPUModelRunner):
+                     num_scheduled_tokens_np,
+                 )
+
++                _gap("inputs.end")
+                 num_tokens_unpadded = scheduler_output.total_num_scheduled_tokens
+                 cascade_attn_prefix_lens = None
+                 # Disable cascade attention when using microbatching (DBO)
+@@ -2377,6 +2398,7 @@ class NPUModelRunner(GPUModelRunner):
+                         scheduler_output.num_common_prefix_blocks,
+                     )
+
++                _gap("graph.select.begin")
+                 (
+                     cudagraph_mode,
+                     batch_desc,
+@@ -2392,6 +2414,7 @@ class NPUModelRunner(GPUModelRunner):
+                     force_eager=self.model_config.enforce_eager,
+                     num_encoder_reqs=len(scheduler_output.scheduled_encoder_inputs),
+                 )
++                _gap("graph.select.end")
+
+                 if logger.isEnabledFor(logging.DEBUG):
+                     logger.debug(
+@@ -2486,6 +2509,7 @@ class NPUModelRunner(GPUModelRunner):
+                     # Currently, Graph Mode and SP will both pad num_tokens,
+                     # Another possible condition is num_tokens_padded != num_tokens_unpadded
+                     # but this scope is way too big and the consequences are unpredictable
++                    _gap("pad.begin")
+                     num_reqs_padded = self._pad_query_start_loc_for_fia(
+                         self.query_start_loc,
+                         num_tokens_padded,
+@@ -2495,6 +2519,7 @@ class NPUModelRunner(GPUModelRunner):
+                         batch_desc.num_reqs,
+                     )
+
++                _gap("metadata.begin", num_reqs)
+                 (attn_metadata, spec_decode_common_attn_metadata) = self._build_attention_metadata(
+                     num_tokens=num_tokens_unpadded,
+                     num_tokens_padded=num_tokens_padded,
+@@ -2511,11 +2536,13 @@ class NPUModelRunner(GPUModelRunner):
+                     batch_descriptor=batch_desc,
+                 )
+
++                _gap("metadata.end")
+                 self._sanitize_placeholder_input_ids_for_forward(
+                     scheduler_output,
+                     num_tokens_padded,
+                 )
+
++            _gap("preprocess.begin")
+             (
+                 input_ids,
+                 inputs_embeds,
+@@ -2530,6 +2557,7 @@ class NPUModelRunner(GPUModelRunner):
+             )
+
+             # update global cos, sin
++            _gap("preprocess.end")
+             update_cos_sin(positions)
+
+         if self.kvpp.scheduler is not None:
+@@ -2597,9 +2625,11 @@ class NPUModelRunner(GPUModelRunner):
+                 if mamba_copy_connector is None:
+                     mamba_utils.do_mamba_copy_block(preprocess_bufs)
+             self._restore_c8_mxfp_loaded_v_scales(scheduler_output)
++            _gap("forward.begin")
+             hidden_states = self._model_forward(
+                 num_tokens_padded, input_ids, positions, intermediate_tensors, inputs_embeds, **model_kwargs
+             )
++            _gap("forward.end")
+             self._cpp_execution_time_ms = _finish_profiling_chunk_timing(
+                 profiling_chunk_config,
+                 execution_start_time,
+@@ -2850,6 +2880,7 @@ class NPUModelRunner(GPUModelRunner):
+                 sample_hidden_states,
+                 batch_desc,
+             )
++            _gap("draft.ready")
+             self._copy_draft_token_ids_to_cpu(scheduler_output)
+
+         output_spec_token_ids = None

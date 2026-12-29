@@ -1,0 +1,90 @@
+diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
+index ffc9a5de7e..48a4136ebc 100644
+--- a/vllm/v1/engine/core.py
++++ b/vllm/v1/engine/core.py
+@@ -44,6 +44,7 @@ from vllm.utils.gc_utils import (
+ from vllm.utils.hashing import get_hash_fn_by_name
+ from vllm.utils.network_utils import make_zmq_socket
+ from vllm.utils.system_utils import decorate_logs, set_process_title
++from vllm.v1.openpangu_gap import mark as _gap
+ from vllm.v1.attention.backends.utils import resolve_kv_cache_layout
+ from vllm.v1.core.kv_cache_utils import (
+     BlockHash,
+@@ -597,23 +598,32 @@ class EngineCore:
+         # or finished and not yet removed from the batch.
+         if not self.scheduler.has_requests():
+             return {}, False
++        _gap("schedule.begin")
+         scheduler_output = self.scheduler.schedule(self._should_throttle_prefills())
++        _gap("schedule.end", scheduler_output.total_num_scheduled_tokens)
+         future = self.model_executor.execute_model(scheduler_output, non_block=True)
++        _gap("execute.sent")
+         grammar_output = self.scheduler.get_grammar_bitmask(scheduler_output)
+         with (
+             self.capture_iteration_details(scheduler_output) as iteration_details,
+             self.log_error_detail(scheduler_output),
+         ):
++            _gap("execute.wait")
+             model_output = future.result()
++            _gap("execute.ready")
+             if model_output is None:
++                _gap("sample.begin")
+                 model_output = self.model_executor.sample_tokens(grammar_output)
++                _gap("sample.end")
+
+         # Before processing the model output, process any aborts that happened
+         # during the model execution.
+         self._process_aborts_queue()
++        _gap("update.begin")
+         engine_core_outputs = self.scheduler.update_from_output(
+             scheduler_output, model_output
+         )
++        _gap("update.end")
+         self._attach_iteration_details(engine_core_outputs, iteration_details)
+
+         return engine_core_outputs, scheduler_output.total_num_scheduled_tokens > 0
+@@ -623,9 +633,12 @@ class EngineCore:
+         # so we update draft token ids in the worker process and don't
+         # need to update draft token ids here.
+         if self.check_for_draft_tokens and not self.async_scheduling and model_executed:
++            _gap("take.begin")
+             draft_token_ids = self.model_executor.take_draft_token_ids()
++            _gap("take.end")
+             if draft_token_ids is not None:
+                 self.scheduler.update_draft_token_ids(draft_token_ids)
++                _gap("draft.update.end")
+
+     def step_with_batch_queue(
+         self,
+diff --git a/vllm/v1/worker/gpu_model_runner.py b/vllm/v1/worker/gpu_model_runner.py
+index 97a59bd273..3df32976be 100644
+--- a/vllm/v1/worker/gpu_model_runner.py
++++ b/vllm/v1/worker/gpu_model_runner.py
+@@ -168,6 +168,7 @@ from vllm.v1.kv_cache_interface import (
+     get_kv_cache_spec_kind,
+ )
+ from vllm.v1.kv_cache_spec_registry import KVCacheSpecRegistry
++from vllm.v1.openpangu_gap import mark as _gap
+ from vllm.v1.outputs import (
+     EMPTY_MODEL_RUNNER_OUTPUT,
+     AsyncModelRunnerOutput,
+@@ -3529,7 +3530,9 @@ class GPUModelRunner(
+
+         # Clamp speculative scheduler placeholders (-1) before embedding lookup.
+         if self.speculative_config is not None:
++            _gap("clamp.begin", num_input_tokens)
+             self.input_ids.gpu[:num_input_tokens].clamp_(min=0)
++            _gap("clamp.end")
+
+         # _prepare_inputs may reorder the batch, so we must gather multi
+         # modal outputs after that to ensure the correct order
+@@ -4946,7 +4949,9 @@ class GPUModelRunner(
+             return [], []
+         assert self.draft_token_ids_event is not None
+         assert self.draft_token_ids_cpu is not None
++        _gap("event.wait.begin")
+         self.draft_token_ids_event.synchronize()
++        _gap("event.wait.end")
+         assert isinstance(self._draft_token_ids, torch.Tensor)
+         num_spec_tokens = self._draft_token_ids.shape[1]
+         return self.draft_token_ids_cpu[
