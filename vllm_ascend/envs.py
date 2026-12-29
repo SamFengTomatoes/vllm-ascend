@@ -87,6 +87,31 @@ env_variables: dict[str, Callable[[], Any]] = {
     # (safe for Ascend 910B/A3). Set to a positive value to override when
     # auto-detection is unavailable or for debugging UB overflow issues.
     "VLLM_ASCEND_ROPE_UB_SIZE_KB": lambda: int(os.getenv("VLLM_ASCEND_ROPE_UB_SIZE_KB") or 0),
+    # Enable TP-sharded DDR->NPU KV cache load with HCCL all-gather for
+    # replicated KV layouts (cuts H2D bandwidth by 1/TP).
+    "VLLM_ASCEND_KV_OFFLOAD_SHARDED_LOAD": lambda: (
+        os.getenv("VLLM_ASCEND_KV_OFFLOAD_SHARDED_LOAD", "0").strip().lower() in ("1", "true", "yes")
+    ),
+    # Back the shared KV offload mmap region with /dev/hugepages (hugetlbfs)
+    # instead of /dev/shm.
+    "VLLM_ASCEND_KV_OFFLOAD_HUGEPAGE": lambda: (
+        os.getenv("VLLM_ASCEND_KV_OFFLOAD_HUGEPAGE", "0").strip().lower() in ("1", "true", "yes", "on")
+    ),
+    # Hugepage size in bytes used to align the shared KV offload mmap region
+    # when VLLM_ASCEND_KV_OFFLOAD_HUGEPAGE is enabled (default 2 MiB).
+    "VLLM_ASCEND_KV_OFFLOAD_HUGEPAGE_SIZE": lambda: int(
+        os.getenv("VLLM_ASCEND_KV_OFFLOAD_HUGEPAGE_SIZE", str(2 * 1024 * 1024))
+    ),
+    # Disable prefaulting (MADV_POPULATE_WRITE / page touch) on the shared KV
+    # offload mmap region at startup.
+    "VLLM_ASCEND_DISABLE_KV_OFFLOAD_MMAP_PREWRITE": lambda: (
+        os.getenv("VLLM_ASCEND_DISABLE_KV_OFFLOAD_MMAP_PREWRITE", "0").strip().lower() in ("1", "true", "yes", "on")
+    ),
+    # Pin the shared KV offload mmap region via aclrtHostRegisterV2(PINNED) for
+    # async DMA transfers without creating a device VA alias.
+    "VLLM_ASCEND_KV_OFFLOAD_PIN_HOST_MMAP": lambda: (
+        os.getenv("VLLM_ASCEND_KV_OFFLOAD_PIN_HOST_MMAP", "1").strip().lower() in ("1", "true", "yes", "on")
+    ),
 }
 
 # end-env-vars-definition

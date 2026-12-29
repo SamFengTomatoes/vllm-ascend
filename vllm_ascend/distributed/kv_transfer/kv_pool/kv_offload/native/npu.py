@@ -13,8 +13,12 @@ from vllm.v1.kv_offload.tiering.spec import (
     TieringOffloadingSpec as _TieringOffloadingSpec,
 )
 
+import vllm_ascend.envs as ascend_envs
 from vllm_ascend.distributed.kv_transfer.kv_pool.kv_offload.native.cpu_npu import (
     NPUOffloadingWorker,
+)
+from vllm_ascend.distributed.kv_transfer.kv_pool.kv_offload.native.npu_shared_offload_region import (
+    NPUSharedOffloadRegion,
 )
 
 
@@ -83,7 +87,12 @@ class NPUTieringOffloadingSpec(_NPUWorkerMixin, _TieringOffloadingSpec):
             rank = int(torch.npu.current_device()) % world_size
 
         region_kwargs = dict(num_chunks=self.num_chunks, kv_bytes_per_chunk=self.kv_bytes_per_chunk)
-        worker_mmap = SharedOffloadRegion(
+        region_cls = (
+            NPUSharedOffloadRegion
+            if ascend_envs.VLLM_ASCEND_KV_OFFLOAD_HUGEPAGE
+            else SharedOffloadRegion
+        )
+        worker_mmap = region_cls(
             engine_id=self._engine_id,
             rank=rank,
             cpu_page_size=self.cpu_page_size_per_worker,
@@ -94,4 +103,5 @@ class NPUTieringOffloadingSpec(_NPUWorkerMixin, _TieringOffloadingSpec):
             blocks_per_chunk=self.blocks_per_chunk,
             num_cpu_blocks=self.num_chunks,
             mmap_region=worker_mmap,
+            replicated_layout=self.replicated_layout,
         )

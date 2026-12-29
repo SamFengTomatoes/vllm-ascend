@@ -33,6 +33,9 @@ from vllm.v1.kv_offload.base import (
     CanonicalPageMapping,
 )
 
+from vllm_ascend.distributed.kv_transfer.kv_pool.kv_offload.native.offloading_scheduler import (
+    AscendOffloadingConnectorScheduler,
+)
 from vllm_ascend.utils import get_kv_cache_tensor_layers
 
 
@@ -316,9 +319,10 @@ class AscendOffloadingConnectorWorker(OffloadingConnectorWorker):
 
 
 class AscendOffloadingConnector(OffloadingConnector):
-    """vLLM OffloadingConnector with an Ascend layout adapter."""
+    """vLLM OffloadingConnector with Ascend layout and scheduler adaptations."""
 
     connector_worker: OffloadingConnectorWorker | None
+    connector_scheduler: AscendOffloadingConnectorScheduler | None
 
     def __init__(
         self,
@@ -333,4 +337,14 @@ class AscendOffloadingConnector(OffloadingConnector):
                 connector_worker.spec,
                 vllm_config,
                 kv_cache_config,
+            )
+        connector_scheduler = self.connector_scheduler
+        if connector_scheduler is not None:
+            # Replace the upstream scheduler with AscendOffloadingConnectorScheduler
+            # while preserving the already-built spec / manager / config.
+            connector_scheduler.__class__ = AscendOffloadingConnectorScheduler
+            connector_scheduler._eagle_group_ids = (
+                AscendOffloadingConnectorScheduler._init_ascend_state(
+                    connector_scheduler, vllm_config, kv_cache_config
+                )
             )

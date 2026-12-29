@@ -4,12 +4,16 @@
 
 from __future__ import annotations
 
+import socket
 import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import numpy as np
 import torch
+import torch.distributed as dist
+from vllm.distributed.parallel_state import get_tp_group, get_world_group
 from vllm.logger import logger
 from vllm.utils.math_utils import cdiv
 from vllm.utils.platform_utils import is_pin_memory_available
@@ -25,9 +29,194 @@ from vllm.v1.kv_offload.base import (
 from vllm.v1.kv_offload.cpu.gpu_worker import compute_sub_block_ptrs
 from vllm.v1.kv_offload.cpu.shared_offload_region import SharedOffloadRegion
 
+import vllm_ascend.envs as ascend_envs
+from vllm_ascend.distributed.kv_transfer.kv_pool.kv_offload.native.sharded_load import (
+    ShardedLoadExecutor,
+    ShardedPlan,
+    ShardMeta,
+    device_footprint_bytes,
+)
+
 # Direction codes shared with csrc/torch_binding.cpp::swap_blocks_batch.
 DIRECTION_H2D = 0
 DIRECTION_D2H = 1
+
+# One all-gather of the sharded load, in MiB. The staging buffers and the
+# scatter workspace scale with this and come out of the KV cache budget.
+_SHARDED_CHUNK_MB = 32
+# Load jobs with fewer CPU blocks than this, summed over KV groups, stay on the
+# plain load: below it the TTFT gain is not measurable.
+_SHARDED_MIN_BLOCKS = 48
+# Device bytes to reserve for the group's communicator (inherits HCCL_BUFFSIZE).
+_SHARDED_COMM_RESERVE_MB = 240
+# Slack asked for on top of the sharded load's memory before it is allocated.
+_STAGING_HEADROOM = 1.5
+
+
+def _alloc_failed_exceptions() -> tuple[type[BaseException], ...]:
+    npu_mod = getattr(torch, "npu", None)
+    oom_cls = getattr(npu_mod, "OutOfMemoryError", RuntimeError) if npu_mod is not None else RuntimeError
+    return (RuntimeError, MemoryError, oom_cls)
+
+
+def _has_swap_blocks_batch() -> bool:
+    ops = getattr(torch, "ops", None)
+    ascend_ops = getattr(ops, "_C_ascend", None) if ops is not None else None
+    return getattr(ascend_ops, "swap_blocks_batch", None) is not None
+
+
+def _free_device_bytes(device: torch.device) -> int | None:
+    """Free bytes on ``device``, or None when the runtime cannot tell."""
+    try:
+        free, _total = torch.npu.mem_get_info(device.index or 0)
+        return int(free)
+    except (AttributeError, RuntimeError) as exc:
+        logger.warning(
+            "kv_offload sharded load: cannot read free NPU memory (%s); skipping the staging check",
+            exc,
+        )
+        return None
+
+
+def sharded_load_reserved_bytes(tp_size: int) -> int:
+    """Device bytes to take out of the KV cache budget for the sharded load.
+
+    It is built after the KV cache; without this its memory would come out of
+    the (1 - gpu_memory_utilization) margin that runtime activations need.
+    """
+    if not ascend_envs.VLLM_ASCEND_KV_OFFLOAD_SHARDED_LOAD or tp_size <= 1:
+        return 0
+    return device_footprint_bytes(
+        _SHARDED_CHUNK_MB << 20,
+        tp_size,
+        _SHARDED_COMM_RESERVE_MB << 20,
+    )
+
+
+def _sharded_hccl_options(group_name: str):
+    """Options for one of the sharded load's process groups.
+
+    The communicator's scratch is left alone: it inherits HCCL_BUFFSIZE like
+    every other group. AI_CPU expansion (mode 2) keeps the load's all-gather off
+    the AIV vector cores while overlapping with prefill forward.
+    """
+    import torch_npu
+
+    options = torch_npu._C._distributed_c10d.ProcessGroupHCCL.Options()
+    options.hccl_config = {
+        "group_name": group_name,
+        "hccl_op_expansion_mode": 2,
+    }
+    return options
+
+
+def _make_sharded_load(replicated: bool, device: torch.device) -> ShardedLoadExecutor | None:
+    """Build the sharded load executor, or return None to keep the plain load.
+
+    Every rank runs this while building its worker, and it creates HCCL groups,
+    so all ranks must take the same branch: local refusals are agreed on with
+    all_reduce(MIN) first, because a rank that skips new_group hangs the rest.
+
+    Gates that make the group useless (env off, TP size 1) return before any
+    collective: building the domain would pay HCCL's device footprint for nothing.
+    """
+    if not ascend_envs.VLLM_ASCEND_KV_OFFLOAD_SHARDED_LOAD:
+        return None
+    tp = get_tp_group()
+    if tp.world_size <= 1:
+        return None
+    world = get_world_group()
+    me = dist.get_rank()
+    members: list = [None] * world.world_size
+    dist.all_gather_object(
+        members,
+        (tuple(tp.ranks), socket.gethostname()),
+        group=world.cpu_group,
+    )
+    reasons = []
+    if not replicated:
+        reasons.append("KV layout is not replicated")
+    if not _has_swap_blocks_batch():
+        reasons.append("swap_blocks_batch extension missing")
+    if any(members[r][1] != members[me][1] for r in tp.ranks):
+        # Each host has its own CPU pool; across hosts the all-gather would
+        # move over the network what every rank can copy from its own pool.
+        reasons.append("TP group spans hosts")
+    need = sharded_load_reserved_bytes(tp.world_size)
+    free = _free_device_bytes(device)
+    if free is not None and free < need * _STAGING_HEADROOM:
+        reasons.append(
+            "sharded load needs %d MiB plus %.1fx slack but only %d MiB is free"
+            % (need >> 20, _STAGING_HEADROOM, free >> 20)
+        )
+    ok = torch.tensor([0 if reasons else 1], dtype=torch.int32)
+    dist.all_reduce(ok, op=dist.ReduceOp.MIN, group=world.cpu_group)
+    if int(ok.item()) == 0:
+        logger.warning(
+            "kv_offload sharded load: OFF (%s)",
+            "; ".join(reasons) or "refused on another rank",
+        )
+        return None
+
+    return _create_sharded_executor(tp=tp, world=world, members=members, device=device, need=need)
+
+
+def _create_sharded_executor(tp, world, members, device, need) -> ShardedLoadExecutor | None:
+    def allgather(out, inp):
+        return dist.all_gather_into_tensor(out, inp, group=shard_group, async_op=True)
+
+    shard_group = None
+    shard_group_name = None
+    for ranks in sorted({m[0] for m in members}):
+        name = "kv_offload_sharded_load_%d" % ranks[0]
+        group = dist.new_group(
+            list(ranks),
+            backend="hccl",
+            pg_options=_sharded_hccl_options(name),
+        )
+        if ranks == tuple(tp.ranks):
+            shard_group, shard_group_name = group, name
+
+    executor = ShardedLoadExecutor(
+        rank=tp.rank_in_group,
+        world=tp.world_size,
+        chunk_bytes=_SHARDED_CHUNK_MB << 20,
+        min_blocks=_SHARDED_MIN_BLOCKS,
+        device=device,
+        allgather_async=allgather,
+    )
+    allocated = torch.tensor([1], dtype=torch.int32)
+    try:
+        executor.allocate()
+    except _alloc_failed_exceptions() as exc:
+        logger.warning(
+            "kv_offload sharded load: staging of %d MiB did not fit (%s)",
+            need >> 20,
+            exc,
+        )
+        allocated[0] = 0
+    dist.all_reduce(allocated, op=dist.ReduceOp.MIN, group=world.cpu_group)
+    if int(allocated.item()) == 0:
+        logger.warning(
+            "kv_offload sharded load: OFF (staging did not fit on every rank); the plain load is used",
+        )
+        return None
+    executor.probe()
+    comm = "unavailable"
+    try:
+        comm = shard_group._get_backend(device).get_hccl_comm_name(dist.get_rank())
+    except Exception as exc:  # noqa: BLE001
+        comm = "unavailable(%s)" % type(exc).__name__
+    logger.info(
+        "kv_offload sharded load: ON tp=%d rank=%d chunk=%dMB min_blocks=%d group=%s comm=%s",
+        executor.world,
+        executor.rank,
+        _SHARDED_CHUNK_MB,
+        executor.min_blocks,
+        shard_group_name,
+        comm,
+    )
+    return executor
 
 
 @dataclass
@@ -40,6 +229,7 @@ class Transfer:
     batch_src: torch.Tensor
     batch_dst: torch.Tensor
     batch_sizes: torch.Tensor
+    shard_keepalive: list[torch.Tensor] | None = None
 
 
 def _new_descriptor_buffers(
@@ -72,6 +262,7 @@ class SingleDirectionNPUOffloadingHandler:
         blocks_per_chunk: int,
         kv_cache_groups_data_refs: list[list[CanonicalKVCacheRef]],
         npu_to_cpu: bool,
+        sharded_executor: ShardedLoadExecutor | None = None,
     ) -> None:
         assert len(npu_tensors) == len(cpu_tensors)
         assert npu_tensors
@@ -94,12 +285,57 @@ class SingleDirectionNPUOffloadingHandler:
         self.src_blocks_per_chunk = 1 if npu_to_cpu else blocks_per_chunk
         self.dst_blocks_per_chunk = blocks_per_chunk if npu_to_cpu else 1
         self.direction = DIRECTION_D2H if npu_to_cpu else DIRECTION_H2D
+        self._sharded_executor = None if npu_to_cpu else sharded_executor
+        self.enable_sharded_load = self._sharded_executor is not None
+        self._shard_refusal_logged = False
 
         self._transfer_events: dict[int, torch.npu.Event] = {}
         self._transfers: deque[Transfer] = deque()
         self._stream_pool: list[torch.npu.Stream] = []
         self._event_pool: list[torch.npu.Event] = []
         self._buffer_pool: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+
+    def _plan_sharded(
+        self,
+        job_id: int,
+        num_src_blocks: int,
+        src_ptrs: np.ndarray,
+        op_sizes: np.ndarray,
+        shard_meta: ShardMeta,
+    ) -> ShardedPlan | None:
+        """Sharded plan for one load job, or None to use the plain load.
+
+        Every rank sees the same job and takes the same branch here; a rank
+        that went plain while the others shard would hang their all-gather.
+        """
+        assert self._sharded_executor is not None
+        if num_src_blocks < self._sharded_executor.min_blocks:
+            return None
+        why: list[str] = []
+        plan = self._sharded_executor.plan(
+            shard_meta.tensor_idx,
+            op_sizes,
+            shard_meta.cpu_block,
+            shard_meta.npu_block,
+            src_ptrs,
+            why,
+        )
+        if plan is None and not self._shard_refusal_logged:
+            self._shard_refusal_logged = True
+            logger.warning(
+                "kv_offload sharded load: job=%s uses the plain load (%s); later refusals are not logged",
+                job_id,
+                "; ".join(why) or "nothing to shard",
+            )
+        return plan
+
+    def _h2d(self, srcs: np.ndarray, dsts: np.ndarray, sizes: np.ndarray) -> None:
+        torch.ops._C_ascend.swap_blocks_batch(
+            torch.from_numpy(np.ascontiguousarray(srcs, dtype=np.int64)),
+            torch.from_numpy(np.ascontiguousarray(dsts, dtype=np.int64)),
+            torch.from_numpy(np.ascontiguousarray(sizes, dtype=np.int64)),
+            DIRECTION_H2D,
+        )
 
     def transfer_async(
         self,
@@ -138,6 +374,15 @@ class SingleDirectionNPUOffloadingHandler:
         all_src = src.numpy()
         all_dst = dst.numpy()
         all_sizes = sizes.numpy()
+        shard_meta = (
+            ShardMeta(
+                np.empty(num_copy_ops, dtype=np.int64),
+                np.empty(num_copy_ops, dtype=np.int64),
+                np.empty(num_copy_ops, dtype=np.int64),
+            )
+            if self.enable_sharded_load
+            else None
+        )
 
         src_offset = 0
         dst_offset = 0
@@ -165,6 +410,19 @@ class SingleDirectionNPUOffloadingHandler:
 
             group_src = src_blocks[src_offset:src_end_offset]
             group_dst = dst_blocks[dst_offset:dst_end_offset]
+            if shard_meta is not None:
+                src_subs = np.arange(
+                    src_blocks_to_skip,
+                    src_blocks_to_skip + group_size,
+                    dtype=np.int64,
+                )
+                dst_subs = np.arange(
+                    dst_blocks_to_skip,
+                    dst_blocks_to_skip + group_size,
+                    dtype=np.int64,
+                )
+                group_cpu_blocks = np.asarray(group_src, dtype=np.int64)[src_subs // self.src_blocks_per_chunk]
+                group_npu_blocks = np.asarray(group_dst, dtype=np.int64)[dst_subs // self.dst_blocks_per_chunk]
             for data_ref in group_data_refs:
                 tensor_idx = data_ref.tensor_idx
                 end_idx = op_idx + group_size
@@ -183,6 +441,10 @@ class SingleDirectionNPUOffloadingHandler:
                     skip_count=dst_blocks_to_skip,
                 )
                 all_sizes[op_idx:end_idx] = data_ref.page_size_bytes
+                if shard_meta is not None:
+                    shard_meta.tensor_idx[op_idx:end_idx] = int(tensor_idx)
+                    shard_meta.cpu_block[op_idx:end_idx] = group_cpu_blocks
+                    shard_meta.npu_block[op_idx:end_idx] = group_npu_blocks
                 num_transfer_bytes += group_size * data_ref.page_size_bytes
                 op_idx = end_idx
 
@@ -192,6 +454,16 @@ class SingleDirectionNPUOffloadingHandler:
         assert src_offset == len(src_blocks)
         assert dst_offset == len(dst_blocks)
         assert op_idx == num_copy_ops
+
+        shard_plan = None
+        if shard_meta is not None and num_copy_ops > 0:
+            shard_plan = self._plan_sharded(
+                job_id,
+                len(src_blocks),
+                all_src,
+                all_sizes,
+                shard_meta,
+            )
 
         stream = self._stream_pool.pop() if self._stream_pool else torch.npu.Stream()
         start_event = self._event_pool.pop() if self._event_pool else torch.npu.Event(enable_timing=True)
@@ -204,15 +476,27 @@ class SingleDirectionNPUOffloadingHandler:
         if self._transfers:
             stream.wait_event(self._transfers[-1].end_event)
 
+        shard_keepalive = None
         with torch.npu.stream(stream):
             start_event.record(stream)
             if num_copy_ops > 0:
-                torch.ops._C_ascend.swap_blocks_batch(
-                    src,
-                    dst,
-                    sizes,
-                    self.direction,
-                )
+                if shard_plan is not None:
+                    assert self._sharded_executor is not None
+                    assert shard_meta is not None
+                    shard_keepalive = self._sharded_executor.run(
+                        shard_plan,
+                        all_src,
+                        shard_meta.npu_block,
+                        self.dst_tensors,
+                        self._h2d,
+                    )
+                else:
+                    torch.ops._C_ascend.swap_blocks_batch(
+                        src,
+                        dst,
+                        sizes,
+                        self.direction,
+                    )
             end_event.record(stream)
 
         self._transfer_events[job_id] = end_event
@@ -226,6 +510,7 @@ class SingleDirectionNPUOffloadingHandler:
                 batch_src=batch_src,
                 batch_dst=batch_dst,
                 batch_sizes=batch_sizes,
+                shard_keepalive=shard_keepalive,
             )
         )
         return True
@@ -281,6 +566,7 @@ class NPUOffloadingWorker(OffloadingWorker):
         blocks_per_chunk: int,
         num_cpu_blocks: int,
         mmap_region: SharedOffloadRegion | None = None,
+        replicated_layout: bool = False,
     ) -> None:
         self._mmap_region = mmap_region
         pin_memory = is_pin_memory_available()
@@ -289,6 +575,13 @@ class NPUOffloadingWorker(OffloadingWorker):
         npu_tensors: list[torch.Tensor] = []
         cpu_tensors: list[torch.Tensor] = []
         try:
+            if mmap_region is not None and hasattr(mmap_region, "pin_memory"):
+                device_idx = (
+                    int(kv_caches.tensors[0].tensor.device.index or 0)
+                    if kv_caches.tensors
+                    else 0
+                )
+                mmap_region.pin_memory(device_id=device_idx)
             create_worker_view = _get_worker_view_factory(mmap_region) if mmap_region is not None else None
             for kv_cache_tensor in kv_caches.tensors:
                 npu_page_size_bytes = kv_cache_tensor.page_size_bytes
@@ -335,12 +628,16 @@ class NPUOffloadingWorker(OffloadingWorker):
                 kv_cache_groups_data_refs=kv_caches.group_data_refs,
                 npu_to_cpu=True,
             )
+            sharded_executor = (
+                _make_sharded_load(replicated_layout, npu_tensors[0].device) if npu_tensors else None
+            )
             self._load_handler = SingleDirectionNPUOffloadingHandler(
                 npu_tensors=npu_tensors,
                 cpu_tensors=cpu_tensors,
                 blocks_per_chunk=blocks_per_chunk,
                 kv_cache_groups_data_refs=kv_caches.group_data_refs,
                 npu_to_cpu=False,
+                sharded_executor=sharded_executor,
             )
         except Exception:
             # Construction failed before worker ownership became visible to

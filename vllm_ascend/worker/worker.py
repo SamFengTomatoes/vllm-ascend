@@ -631,7 +631,16 @@ class NPUWorker(WorkerBase):
             "To fix this, ensure consistent GPU memory allocation or "
             "isolate vLLM in its own container."
         )
-        self.available_kv_cache_memory_bytes = self.requested_memory - profile_result.non_kv_cache_memory
+        kv_offload_reserved = _kv_offload_reserved_bytes(self.vllm_config)
+        if kv_offload_reserved > 0:
+            logger.info(
+                "Reserving %.2f GiB from KV cache budget for sharded KV offload load.",
+                GiB(kv_offload_reserved),
+            )
+        self.available_kv_cache_memory_bytes = max(
+            self.requested_memory - profile_result.non_kv_cache_memory - kv_offload_reserved,
+            0,
+        )
         self.available_kv_cache_memory_bytes = self._scale_kv_cache_memory_for_multi_group(
             self.available_kv_cache_memory_bytes,
         )
@@ -1342,6 +1351,29 @@ class NPUWorker(WorkerBase):
         except Exception as e:
             logger.error("query NPU card %s fail: %s", self.local_rank, e)
         return
+
+
+def _kv_offload_reserved_bytes(vllm_config: VllmConfig) -> int:
+    """Device bytes the native NPU KV offload holds after KV cache allocation.
+
+    Only the sharded load reserves device memory (staging + HCCL + scatter
+    workspace); returns 0 when native OffloadingConnector is not configured
+    (alone or inside MultiConnector).
+    """
+    kv = vllm_config.kv_transfer_config
+    if kv is None:
+        return 0
+    extra = kv.kv_connector_extra_config or {}
+    names = {kv.kv_connector}
+    names.update(c.get("kv_connector") for c in extra.get("connectors", ()) if isinstance(c, dict))
+    if not names.intersection({"OffloadingConnector", "AscendOffloadingConnector"}):
+        return 0
+    from vllm_ascend.distributed.kv_transfer.kv_pool.kv_offload.native.cpu_npu import (
+        sharded_load_reserved_bytes,
+    )
+
+    return sharded_load_reserved_bytes(vllm_config.parallel_config.tensor_parallel_size)
+
 
 
 def parse_text_output(output) -> None:
