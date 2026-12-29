@@ -45,36 +45,24 @@ from vllm.config import cache as _cache_mod
 from vllm.config.cache import CacheConfig
 from vllm.logger import logger
 
-# The upstream Literal that gates ``cache_dtype``. We widen it to also accept
-# ``"int8"`` (DeepSeek V4 Ascend MLA KV cache dtype) and ``"mxfp8"`` (C8-MXFP
-# KV cache on the QFA path). Keep the existing members verbatim so other
-# behavior is unchanged.
-_ORIG_CACHE_DTYPE = _cache_mod.CacheDType
-_CACHE_DTYPE_WITH_ASCEND = typing.Literal[
-    "auto",
-    "float16",
-    "bfloat16",
-    "fp8",
-    "fp8_e4m3",
-    "fp8_e5m2",
-    "fp8_inc",
-    "fp8_ds_mla",
-    "turboquant_k8v4",
-    "turboquant_4bit_nc",
-    "turboquant_k3v4_nc",
-    "turboquant_3bit_nc",
-    "int4_per_token_head",
-    "int8_per_token_head",
-    "fp8_per_token_head",
-    "nvfp4",
-    "nvfp4_4over6",
+# Ascend-only ``--kv-cache-dtype`` values:
+# - ``"int8"`` (DeepSeek V4 / Ascend MLA KV cache dtype)
+# - ``"mxfp8"`` (C8-MXFP KV cache on the QFA path)
+# - ``"hif8_ds_mla"`` / ``"swa_hif8_576"`` (HiFloat8 DSA/SWA KV caches)
+# - ``"mxfp4_ds_mla"`` (MXFP4 main-cache DSA MLA)
+# - ``"tq4_ds_mla"`` (TurboQuant 4-bit + Sink DSA MLA)
+_ASCEND_CACHE_DTYPES = (
     "int8",
     "mxfp8",
-]
+    "hif8_ds_mla",
+    "swa_hif8_576",
+    "mxfp4_ds_mla",
+    "tq4_ds_mla",
+)
 
 
 def _apply_kv_cache_dtype_int8_patch() -> None:
-    """Widen ``CacheConfig.cache_dtype`` to accept ``"int8"`` and ``"mxfp8"``.
+    """Widen ``CacheConfig.cache_dtype`` to accept Ascend KV cache dtypes.
 
     A pydantic dataclass caches its core schema / validator at class-build
     time from the field annotations. Mutating the annotation alone is not
@@ -96,14 +84,22 @@ def _apply_kv_cache_dtype_int8_patch() -> None:
     call multiple times / across plugin entry points (the ``force`` flag
     rebuilds even though ``__pydantic_complete__`` is already True).
     """
-    # Idempotency: if int8 is already accepted, nothing to do.
-    existing_args = getattr(_ORIG_CACHE_DTYPE, "__args__", ())
-    if "int8" in existing_args and "mxfp8" in existing_args:
+    mirror_list = getattr(_cache_mod, "KV_CACHE_DTYPES", None)
+    if mirror_list is not None:
+        for dtype in _ASCEND_CACHE_DTYPES:
+            if dtype not in mirror_list:
+                mirror_list.append(dtype)
+
+    existing_args = getattr(_cache_mod.CacheDType, "__args__", ())
+    missing = tuple(d for d in _ASCEND_CACHE_DTYPES if d not in existing_args)
+    if not missing:
         return
 
-    _cache_mod.CacheDType = _CACHE_DTYPE_WITH_ASCEND
-    CacheConfig.__annotations__["cache_dtype"] = _CACHE_DTYPE_WITH_ASCEND
-    CacheConfig.__dataclass_fields__["cache_dtype"].type = _CACHE_DTYPE_WITH_ASCEND
+    widened = typing.Literal[existing_args + missing]  # type: ignore[valid-type]
+
+    _cache_mod.CacheDType = widened
+    CacheConfig.__annotations__["cache_dtype"] = widened
+    CacheConfig.__dataclass_fields__["cache_dtype"].type = widened
 
     # Rebuild the pydantic dataclass schema so the new Literal is enforced.
     # ``_parent_namespace_depth=1`` makes pydantic resolve types against this
@@ -114,7 +110,10 @@ def _apply_kv_cache_dtype_int8_patch() -> None:
         raise_errors=True,
         _parent_namespace_depth=1,
     )
-    logger.info("Patched CacheConfig.cache_dtype to accept 'int8' and 'mxfp8' (Ascend KV cache dtypes).")
+    logger.info(
+        "Patched CacheConfig.cache_dtype to accept Ascend KV cache dtypes: %s.",
+        _ASCEND_CACHE_DTYPES,
+    )
 
 
 _apply_kv_cache_dtype_int8_patch()

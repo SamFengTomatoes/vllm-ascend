@@ -43,6 +43,16 @@ import typing
 import torch
 import vllm.utils.torch_utils as _torch_utils
 
+# Ascend-only ``--kv-cache-dtype`` values; keep in sync with
+# ``_ASCEND_CACHE_DTYPES`` in ``patch/platform/patch_kv_cache_dtype.py``.
+_ASCEND_CACHE_DTYPES = (
+    "int8",
+    "mxfp8",
+    "hif8_ds_mla",
+    "swa_hif8_576",
+    "mxfp4_ds_mla",
+    "tq4_ds_mla",
+)
 
 def _apply_fp8_kv_cache_dtype_flip() -> None:
     try:
@@ -84,12 +94,18 @@ def _widen_cache_dtype_literal_for_worker() -> None:
     from vllm.config import cache as _cache_mod
     from vllm.config.cache import CacheConfig
 
+    mirror_list = getattr(_cache_mod, "KV_CACHE_DTYPES", None)
+    if mirror_list is not None:
+        for dtype in _ASCEND_CACHE_DTYPES:
+            if dtype not in mirror_list:
+                mirror_list.append(dtype)
+
     existing_args = getattr(_cache_mod.CacheDType, "__args__", ())
-    missing = tuple(d for d in ("int8", "mxfp8") if d not in existing_args)
+    missing = tuple(d for d in _ASCEND_CACHE_DTYPES if d not in existing_args)
     if missing:
         # Derive from the current upstream Literal and append the Ascend-only
         # dtypes so no upstream member is dropped.
-        widened = typing.Literal[*existing_args + missing]  # type: ignore[valid-type]
+        widened = typing.Literal[existing_args + missing]  # type: ignore[valid-type]
 
         _cache_mod.CacheDType = widened
         CacheConfig.__annotations__["cache_dtype"] = widened
@@ -111,6 +127,9 @@ def _widen_cache_dtype_literal_for_worker() -> None:
     # mapping must exist even though the C8 caches are allocated as raw int8
     # bytes.
     _torch_utils.STR_DTYPE_TO_TORCH_DTYPE.setdefault("mxfp8", torch.float8_e4m3fn)
+    # Packed byte-addressed Ascend DSA quantized KV caches store raw int8 bytes.
+    for packed_dtype in ("hif8_ds_mla", "swa_hif8_576", "mxfp4_ds_mla", "tq4_ds_mla"):
+        _torch_utils.STR_DTYPE_TO_TORCH_DTYPE.setdefault(packed_dtype, torch.int8)
 
     # Unconditional rebind: the selector's module-global CacheDType must point
     # at the widened Literal regardless of import order / fork inheritance.
